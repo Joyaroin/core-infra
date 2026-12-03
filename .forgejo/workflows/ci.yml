@@ -1,7 +1,7 @@
 # Static checks only. The runner is firewalled off the home network, so nothing here plans or applies:
 # scripts/drift-check does that on the Mac each week. What CI does catch: Terraform that won't format, init or validate
 # (a provider bump whose lock file doesn't match fails here), playbooks that won't parse, new ansible-lint findings
-# (.ansible-lint-ignore holds the old ones), ShellCheck findings in scripts/, and secrets anywhere in the git history.
+# (.ansible-lint-ignore holds the old ones), ShellCheck findings in scripts/, a failing test of joseph's backup free-space check, and secrets anywhere in the git history.
 # Runs on every push to every branch, so Renovate's branches get a status: its weekly non-major PR merges itself once
 # this is green, and a red run leaves it for a person.
 # Every job but secret-scan runs in this repo's CI image (ci/Dockerfile), which ci-image builds only when ci/ changes.
@@ -71,6 +71,12 @@ jobs:
       # Every file in scripts/ whose first line runs a shell.
       - name: ShellCheck scripts/
         run: grep -lE '^#!.*\b(ba|da)?sh\b' -r scripts | xargs --no-run-if-empty shellcheck
+      # joseph's backup free-space check, installed by proxmox-host.yml.
+      - name: ShellCheck and test vzdump-space-guard
+        working-directory: ansible/playbooks/files
+        run: |
+          shellcheck vzdump-space-guard vzdump-space-guard.test
+          ./vzdump-space-guard.test ./vzdump-space-guard
 
   secret-scan:
     runs-on: docker

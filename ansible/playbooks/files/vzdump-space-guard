@@ -1,0 +1,65 @@
+#!/bin/bash
+# vzdump hook script (set as "script:" in /etc/vzdump.conf).
+#
+# Before each backup job starts, deletes the oldest backups in the dump
+# directory until at least MIN_FREE_KB is free, so a backup never fills the
+# disk. Safety rules:
+#   - never deletes the newest backup of any guest
+#   - never deletes protected backups
+#   - always exits 0, so a cleanup problem never blocks the backup itself
+#
+# Normal retention is still Proxmox's own "prune-backups" setting per job;
+# this only steps in when free space runs low.
+#
+# Proxmox runs hooks with an empty environment, and job-start output only
+# goes into the notification email, so actions are also logged to the
+# journal: journalctl -t vzdump-space-guard
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+MIN_FREE_KB="${MIN_FREE_KB:-$(( 10 * 1024 * 1024 ))}"   # 10 GiB
+
+[[ "${1:-}" == job-start ]] || exit 0
+dir="${DUMPDIR:-/var/lib/vz/dump}"
+
+log() {
+  echo "space-guard: $*"
+  logger -t vzdump-space-guard -- "$*" 2>/dev/null
+}
+
+free_kb() {
+  if [[ -n "${FREE_KB_CMD:-}" ]]; then
+    eval "$FREE_KB_CMD"   # tests only
+  else
+    df -Pk "$dir" | awk 'NR==2 {print $4}'
+  fi
+}
+
+# Deletion candidates, oldest first: every backup except each guest's newest.
+candidates() {
+  for f in "$dir"/vzdump-*; do
+    base="${f##*/}"
+    [[ $base =~ ^vzdump-(lxc|qemu)-([0-9]+)-([0-9]{4}_[0-9]{2}_[0-9]{2}-[0-9]{2}_[0-9]{2}_[0-9]{2})\.(tar|vma)(\.[a-z0-9]+)?$ ]] || continue
+    echo "${BASH_REMATCH[3]} ${BASH_REMATCH[2]} $f"
+  done | sort | awk '
+    { line[NR] = $0; id[NR] = $2; total[$2]++ }
+    END { for (i = 1; i <= NR; i++) if (++seen[id[i]] < total[id[i]]) print line[i] }'
+}
+
+if (( $(free_kb) >= MIN_FREE_KB )); then
+  log "$(( $(free_kb) / 1024 )) MiB free in $dir, nothing to delete"
+  exit 0
+fi
+
+while read -r _ _ archive; do
+  (( $(free_kb) >= MIN_FREE_KB )) && break
+  [[ -e "$archive.protected" ]] && continue
+  base="${archive##*/}"
+  log "low disk space, deleting old backup $base"
+  rm -f -- "$archive" "$archive.notes" "$dir/${base%%.*}.log"
+done < <(candidates)
+
+if (( $(free_kb) < MIN_FREE_KB )); then
+  log "WARNING still only $(( $(free_kb) / 1024 )) MiB free in $dir after cleanup"
+fi
+exit 0
