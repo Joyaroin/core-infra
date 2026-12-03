@@ -54,12 +54,14 @@ Do this **before** `terraform apply`, or Terraform creates an empty container
 in its place:
 
 ```sh
-pct restore 203 /var/lib/vz/dump/vzdump-lxc-203-<newest>.tar.zst --storage local-lvm
+pct restore 203 /mnt/backups/dump/vzdump-lxc-203-<newest>.tar.zst --storage local-lvm
 pct start 203
 ```
 
-Backups are on joseph's own disk for now, so this only works if that disk
-survived. Until there's a NAS, losing the disk means losing Forgejo.
+Backups are on joseph's backup volume (`/mnt/backups`), which step 1's
+`proxmox-host.yml` sets up: a thin volume in `local-lvm`, off the 48G root
+disk. That's still joseph's only drive, so this only works if the drive
+survived. Until there's a NAS, losing the drive means losing Forgejo.
 
 ## 3. Terraform
 
@@ -81,7 +83,8 @@ R2 keeps no old versions of the state. After an apply that matters, keep a
 copy: `terraform state pull > ~/core-infra-tfstate-$(date +%F).json`.
 
 This downloads the Ubuntu images and creates heavens-door and hermit on
-joseph, and echoes on jotaro. It also sets up the backup jobs. heavens-door
+joseph, and echoes on jotaro. It also sets up the backup jobs, which write to
+the `backups` storage that `proxmox-host.yml` made. heavens-door
 (the retired Pi-hole) is created stopped; skip its playbook unless you
 bring it back.
 

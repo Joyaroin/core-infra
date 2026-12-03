@@ -1,0 +1,95 @@
+#!/bin/bash
+# Tests for vzdump-space-guard. Usage: vzdump-space-guard.test <path-to-guard>
+# Free space is simulated: a fake disk of CAP_KB, minus what the dump dir holds.
+set -u
+export LC_ALL=C # fixed sort order for the file lists below
+GUARD="$1"
+fails=0
+CAP_KB=1000
+
+setup() {
+  DIR=$(mktemp -d)
+  export DUMPDIR="$DIR"
+  export FREE_KB_CMD="echo \$(( $CAP_KB - \$(du -sk \"$DIR\" | cut -f1) ))"
+}
+
+# backup <type> <vmid> <timestamp> <size_kb>: archive + log + notes
+backup() {
+  local stem="$DIR/vzdump-$1-$2-$3"
+  local ext=tar.zst; [[ $1 == qemu ]] && ext=vma.zst
+  head -c $(( $4 * 1024 )) /dev/zero > "$stem.$ext"
+  echo log > "$stem.log"
+  echo note > "$stem.$ext.notes"
+}
+
+remaining() { (cd "$DIR" && printf '%s ' *); }
+
+check() {
+  local name="$1" expected="$2" actual
+  actual=$(remaining)
+  if [[ "$actual" == "$expected" ]]; then echo "ok   $name"
+  else echo "FAIL $name"; echo "  expected: $expected"; echo "  actual:   $actual"; fails=$((fails+1)); fi
+  rm -rf "$DIR"
+}
+
+# 1. Enough free space: deletes nothing.
+setup
+backup lxc 203 2026_11_01-03_30_00 100
+backup lxc 203 2026_11_02-03_30_00 100
+MIN_FREE_KB=100 "$GUARD" job-start snapshot >/dev/null
+check "enough space deletes nothing" \
+  "vzdump-lxc-203-2026_11_01-03_30_00.log vzdump-lxc-203-2026_11_01-03_30_00.tar.zst vzdump-lxc-203-2026_11_01-03_30_00.tar.zst.notes vzdump-lxc-203-2026_11_02-03_30_00.log vzdump-lxc-203-2026_11_02-03_30_00.tar.zst vzdump-lxc-203-2026_11_02-03_30_00.tar.zst.notes "
+
+# 2. Low space: deletes oldest first across guests (with its log and notes),
+#    and stops as soon as there is enough room.
+#    Used ~600 of 1000 KB -> ~400 free; need 550 -> must drop ~150 KB.
+setup
+backup lxc 203 2026_11_01-03_30_00 200   # oldest overall -> deleted
+backup qemu 200 2026_11_02-04_00_00 100  # second oldest, but enough room by then
+backup lxc 203 2026_11_03-03_30_00 200
+backup qemu 200 2026_11_04-04_00_00 100
+MIN_FREE_KB=550 "$GUARD" job-start snapshot >/dev/null
+check "deletes oldest first and stops when enough is free" \
+  "vzdump-lxc-203-2026_11_03-03_30_00.log vzdump-lxc-203-2026_11_03-03_30_00.tar.zst vzdump-lxc-203-2026_11_03-03_30_00.tar.zst.notes vzdump-qemu-200-2026_11_02-04_00_00.log vzdump-qemu-200-2026_11_02-04_00_00.vma.zst vzdump-qemu-200-2026_11_02-04_00_00.vma.zst.notes vzdump-qemu-200-2026_11_04-04_00_00.log vzdump-qemu-200-2026_11_04-04_00_00.vma.zst vzdump-qemu-200-2026_11_04-04_00_00.vma.zst.notes "
+
+# 3. Impossible target: never deletes a guest's newest backup, and still exits 0
+#    so the backup job is not blocked.
+setup
+backup lxc 206 2026_10_01-03_45_00 100   # only backup of 206, oldest overall
+backup lxc 203 2026_11_01-03_30_00 100
+backup lxc 203 2026_11_02-03_30_00 100
+MIN_FREE_KB=999999 "$GUARD" job-start snapshot >/dev/null 2>&1
+rc=$?
+if [[ $rc == 0 ]]; then echo "ok   exits 0 when target unreachable"
+else echo "FAIL exit code $rc"; fails=$((fails+1)); fi
+check "keeps newest backup of every guest" \
+  "vzdump-lxc-203-2026_11_02-03_30_00.log vzdump-lxc-203-2026_11_02-03_30_00.tar.zst vzdump-lxc-203-2026_11_02-03_30_00.tar.zst.notes vzdump-lxc-206-2026_10_01-03_45_00.log vzdump-lxc-206-2026_10_01-03_45_00.tar.zst vzdump-lxc-206-2026_10_01-03_45_00.tar.zst.notes "
+
+# 4. Protected backups are never deleted.
+setup
+backup lxc 203 2026_11_01-03_30_00 100
+touch "$DIR/vzdump-lxc-203-2026_11_01-03_30_00.tar.zst.protected"
+backup lxc 203 2026_11_02-03_30_00 100
+MIN_FREE_KB=999999 "$GUARD" job-start snapshot >/dev/null 2>&1
+check "skips protected backups" \
+  "vzdump-lxc-203-2026_11_01-03_30_00.log vzdump-lxc-203-2026_11_01-03_30_00.tar.zst vzdump-lxc-203-2026_11_01-03_30_00.tar.zst.notes vzdump-lxc-203-2026_11_01-03_30_00.tar.zst.protected vzdump-lxc-203-2026_11_02-03_30_00.log vzdump-lxc-203-2026_11_02-03_30_00.tar.zst vzdump-lxc-203-2026_11_02-03_30_00.tar.zst.notes "
+
+# 5. Other hook phases do nothing.
+setup
+backup lxc 203 2026_11_01-03_30_00 100
+backup lxc 203 2026_11_02-03_30_00 100
+MIN_FREE_KB=999999 "$GUARD" backup-end snapshot 203 >/dev/null 2>&1
+check "ignores other phases" \
+  "vzdump-lxc-203-2026_11_01-03_30_00.log vzdump-lxc-203-2026_11_01-03_30_00.tar.zst vzdump-lxc-203-2026_11_01-03_30_00.tar.zst.notes vzdump-lxc-203-2026_11_02-03_30_00.log vzdump-lxc-203-2026_11_02-03_30_00.tar.zst vzdump-lxc-203-2026_11_02-03_30_00.tar.zst.notes "
+
+# 6. Proxmox runs hooks with an empty environment (no PATH): still works.
+setup
+backup lxc 203 2026_11_01-03_30_00 100
+backup lxc 203 2026_11_02-03_30_00 100
+env -i DUMPDIR="$DIR" MIN_FREE_KB=999999 FREE_KB_CMD="$FREE_KB_CMD" /bin/bash "$GUARD" job-start >/dev/null 2>&1
+check "works with empty environment" \
+  "vzdump-lxc-203-2026_11_02-03_30_00.log vzdump-lxc-203-2026_11_02-03_30_00.tar.zst vzdump-lxc-203-2026_11_02-03_30_00.tar.zst.notes "
+
+echo
+[[ $fails == 0 ]] && echo "all passed" || echo "$fails failed"
+exit $fails

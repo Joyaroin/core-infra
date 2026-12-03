@@ -29,11 +29,10 @@
       - VM.GuestAgent.Audit # lets Terraform read IPs from the guest agent
       - VM.Migrate
       - VM.PowerMgmt
-    local_storage_content:
-      - backup
-      - import
-      - iso
-      - vztmpl
+    # A host with a backup volume (backup_volume_size in the inventory) keeps
+    # its backups there, so `local`, on the small root disk, can't hold any.
+    local_storage_content: "{{ ['import', 'iso', 'vztmpl'] + ([] if backup_volume_size is defined else ['backup']) }}"
+    backup_mount: /mnt/backups
     postfix_relay:
       relayhost: "[smtp.gmail.com]:465"
       smtp_tls_wrappermode: "yes" # port 465 is TLS from the first byte
@@ -51,6 +50,7 @@
         - /access/users
         - /access/acl
         - /storage/local
+        - /storage
       register: pve_reads
       changed_when: false
       check_mode: false
@@ -62,6 +62,7 @@
         user_exists: "{{ pve_reads.results[1].stdout | from_json | selectattr('userid', 'equalto', terraform_user) | list | length > 0 }}"
         acl_exists: "{{ pve_reads.results[2].stdout | from_json | selectattr('ugid', 'equalto', terraform_user) | selectattr('path', 'equalto', '/') | selectattr('roleid', 'equalto', terraform_role) | list | length > 0 }}"
         current_content: "{{ (pve_reads.results[3].stdout | from_json).content.split(',') }}"
+        backups_storage_exists: "{{ pve_reads.results[4].stdout | from_json | selectattr('storage', 'equalto', 'backups') | list | length > 0 }}"
 
     - name: Create the Terraform role
       ansible.builtin.command: pveum role add {{ terraform_role }} -privs "{{ terraform_privs | join(' ') }}"
@@ -81,13 +82,70 @@
       ansible.builtin.command: pveum aclmod / -user {{ terraform_user }} -role {{ terraform_role }}
       when: not acl_exists
 
-    - name: Allow import images on the local storage
+    - name: Set what the local storage can hold
       ansible.builtin.command: pvesm set local --content {{ local_storage_content | join(',') }}
       when: current_content | symmetric_difference(local_storage_content) | length > 0
 
     - name: Make sure the local storage is enabled
       ansible.builtin.command: pvesm set local --disable 0
       when: local_disabled
+
+    # Backups go to a thin volume in local-lvm, not the 48G root disk, which
+    # filled up with them in November 2026. It's still the same physical disk:
+    # this saves the root disk, it doesn't protect against losing the drive.
+    # Terraform's backup jobs (terraform/backups.tf) write to the `backups`
+    # storage made here.
+    - name: Set up the backup volume
+      when: backup_volume_size is defined
+      block:
+        - name: Create the backup volume in the local-lvm thin pool
+          community.general.lvol:
+            vg: pve
+            thinpool: data
+            lv: backups
+            size: "{{ backup_volume_size }}"
+            shrink: false
+
+        - name: Format the backup volume
+          community.general.filesystem:
+            dev: /dev/pve/backups
+            fstype: ext4
+            opts: -L pve-backups
+
+        # nofail: if the volume is missing, the host still boots, and the
+        # storage below refuses backups instead of writing to the root disk.
+        - name: Mount the backup volume at boot
+          ansible.posix.mount:
+            path: "{{ backup_mount }}"
+            src: /dev/pve/backups
+            fstype: ext4
+            opts: defaults,nofail
+            passno: "2" # fsck it at boot, after the root disk
+            state: mounted
+          notify: Reload systemd
+
+        # is_mountpoint: Proxmox marks the storage inactive when nothing is
+        # mounted there, so a failed mount fails the backup loudly.
+        - name: Add the backup volume as Proxmox storage
+          ansible.builtin.command: pvesm add dir backups --path {{ backup_mount }} --content backup --is_mountpoint yes
+          when: not backups_storage_exists
+
+        # Runs before every backup job (vzdump calls it with the phase):
+        # deletes the oldest backups if less than 10 GiB is free, never a
+        # guest's newest. Each job's prune-backups setting is the normal
+        # retention; this only catches a backup that outgrew it. Its tests:
+        # files/vzdump-space-guard.test, run in CI.
+        - name: Install the backup free-space check
+          ansible.builtin.copy:
+            src: vzdump-space-guard
+            dest: /usr/local/sbin/vzdump-space-guard
+            mode: "0755"
+
+        - name: Run the free-space check before every backup job
+          ansible.builtin.lineinfile:
+            path: /etc/vzdump.conf
+            regexp: "^#?script:"
+            line: "script: /usr/local/sbin/vzdump-space-guard"
 
     # Debian security fixes install themselves daily. Proxmox's own packages
     # (including the kernel) are left for a deliberate `apt dist-upgrade`, and
@@ -194,6 +252,11 @@
         - package-updates-body.html.hbs
 
   handlers:
+    # systemd builds mount units from /etc/fstab, so it rereads it after a change.
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
     - name: Build the Gmail login map
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd
 
