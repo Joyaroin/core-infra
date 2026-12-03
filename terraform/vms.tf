@@ -1,5 +1,5 @@
-# k3s node running staging and production. App data lives in cloud Postgres,
-# but Vault keeps every secret on this disk (snapshotted nightly to R2).
+# k3s node running staging and production. App data lives in cloud Postgres and
+# the cluster's secrets in the gitops repo (SOPS), so nothing on this disk is the only copy.
 # Rebuild: ansible/playbooks/hermit.yml, then the gitops repo's bootstrap/.
 resource "proxmox_virtual_environment_vm" "hermit" {
   name          = "hermit"
