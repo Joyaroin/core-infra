@@ -13,20 +13,6 @@ resource "proxmox_backup_job" "forgejo_daily" {
   }
 }
 
-resource "proxmox_backup_job" "pihole_daily" {
-  id             = "pihole-daily" # a name you choose; it becomes the job ID in Proxmox
-  schedule       = "03:45"        # 15 minutes after forgejo's, so they don't overlap
-  storage        = "backups"      # made by ansible/playbooks/proxmox-host.yml, on a volume off the root disk
-  vmid           = ["206"]        # heavens-door
-  mode           = "snapshot"
-  compress       = "zstd"
-  enabled        = false # heavens-door is retired; old backups are kept
-  notes_template = "{{guestname}}"
-  prune_backups = {
-    "keep-last" = "3"
-  }
-}
-
 resource "proxmox_backup_job" "hermit_weekly" {
   id             = "hermit-weekly"
   schedule       = "sun 04:00" # Sundays at 04:00

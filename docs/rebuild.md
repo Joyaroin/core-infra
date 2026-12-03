@@ -13,7 +13,6 @@ the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 |---|---|
 | Proxmox API tokens (one per host) | `terraform/terraform.tfvars`, on the Mac only |
 | Vault unseal key and root token | Bitwarden |
-| Pi-hole web password | Yours to keep. A rebuild can also just use a new one |
 | Forgejo registry token (for hermit) | Bitwarden. hermit needs it to pull lab images before Vault exists, so it can't live in Vault |
 | Tailscale auth keys | Make a new one-off key each time: admin console → Settings → Keys |
 | Tailscale OAuth client (for Terraform) | Bitwarden, and `terraform/terraform.tfvars` |
@@ -82,11 +81,9 @@ terraform apply
 R2 keeps no old versions of the state. After an apply that matters, keep a
 copy: `terraform state pull > ~/core-infra-tfstate-$(date +%F).json`.
 
-This downloads the Ubuntu images and creates heavens-door and hermit on
-joseph, and echoes on jotaro. It also sets up the backup jobs, which write to
-the `backups` storage that `proxmox-host.yml` made. heavens-door
-(the retired Pi-hole) is created stopped; skip its playbook unless you
-bring it back.
+This downloads the Ubuntu images and creates hermit on joseph, and echoes
+on jotaro. It also sets up the backup jobs, which write to the `backups`
+storage that `proxmox-host.yml` made.
 
 ## 4. Inside the guests
 
@@ -136,8 +133,7 @@ In the gitops repo, follow "Bootstrapping a cluster" in its README:
 
 ## 7. Router (manual)
 
-Home DNS uses the router's own resolver. Nothing on the LAN depends on
-heavens-door, so nothing should need changing.
+Home DNS uses the router's own resolver, so nothing should need changing.
 
 ## After any power cut
 
