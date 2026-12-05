@@ -1,0 +1,38 @@
+#!/bin/bash
+# Refuses a Terraform plan that a merge shouldn't apply on its own. Reads `terraform show -json <planfile>` on stdin.
+#
+#   terraform -chdir=terraform show -json tfplan | scripts/plan-guard [address...]
+#
+# Refused: any resource the plan destroys or replaces, and any change at all to an address named as an argument
+# (scripts/deploy names crazy-diamond, which runs the apply, and forgejo, which holds the only copy of its data).
+# Those plans are applied by hand from the Mac, after reading them.
+#
+# Exits 0 when the plan may be applied, 1 when it's refused (naming each resource), 2 when the input isn't a plan.
+set -uo pipefail
+
+plan=$(cat)
+if ! jq -e 'type == "object" and has("format_version")' >/dev/null 2>&1 <<<"$plan"; then
+  echo "plan-guard: the input isn't a plan from terraform show -json." >&2
+  exit 2
+fi
+
+protected=$(printf '%s\n' "$@" | jq -R . | jq -s 'map(select(. != ""))')
+
+refused=$(jq -r --argjson protected "$protected" '
+  .resource_changes // [] | .[]
+  | .change.actions as $a
+  | if ($a | index("delete")) then
+      (if ($a | length) > 1 then "replace" else "destroy" end) + " " + .address
+    elif (.address | IN($protected[])) and ($a != ["no-op"]) and ($a != ["read"]) then
+      "change " + .address
+    else empty end
+' <<<"$plan") || { echo "plan-guard: couldn't read the plan's resource changes." >&2; exit 2; }
+
+if [ -z "$refused" ]; then
+  echo "plan-guard: nothing is destroyed or replaced, and no protected resource changes."
+  exit 0
+fi
+
+echo "plan-guard: refused. A merge doesn't apply this plan; apply it from the Mac after reading it:"
+while IFS= read -r line; do echo "  $line"; done <<<"$refused"
+exit 1

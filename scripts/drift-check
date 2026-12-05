@@ -20,7 +20,7 @@ case $? in
   *) drifted+=("terraform (failed)") ;;
 esac
 
-for playbook in proxmox-host runner hermit; do
+for playbook in proxmox-host runner hermit crazy-diamond; do
   echo "== ansible $playbook"
   output="$(cd ansible && ansible-playbook "playbooks/$playbook.yml" --check --diff 2>&1)"
   status=$?

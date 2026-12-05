@@ -1,0 +1,90 @@
+# Plans on every pull request and applies on every merge to main. Runs on crazy-diamond, the deploy runner on jotaro
+# (ansible/playbooks/crazy-diamond.yml), which only this repo's jobs reach. Both run scripts/deploy, as a manual run on
+# the Mac does.
+#
+# Pull request: terraform plan, then each playbook in --check --diff, posted as a comment. A red run means a merge
+# won't apply it: plan-guard refused the plan (a destroy, a replace, or any change to crazy-diamond or forgejo), or a
+# check failed.
+# Merge: plans again and applies that plan, then runs the playbooks. It applies what the comment showed as long as the
+# PR was up to date with main when it merged (branch protection blocks outdated PRs) and nothing changed by hand since.
+# A refused plan applies nothing at all; read it and apply it from the Mac (scripts/deploy apply).
+#
+# Every job here can change both Proxmox hosts as root, and a pull request runs its own branch's code. So whoever can
+# push a branch to this repo can change the homelab: you, the agents and Renovate.
+name: deploy
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  ci-image:
+    uses: adham/ci/.forgejo/workflows/build-ci-image.yml@v3.0.1
+    with:
+      image: git.tailf69bc5.ts.net/adham/core-infra-ci
+      registry-user: adham
+    secrets: inherit # it reads REGISTRY_TOKEN
+
+  deploy:
+    needs: ci-image
+    runs-on: deploy
+    container:
+      image: ${{ needs.ci-image.outputs.image }}
+      credentials:
+        username: adham
+        password: ${{ secrets.REGISTRY_TOKEN }}
+      # crazy-diamond's credentials: the Mac's terraform.tfvars, backend.credentials.hcl and public key, plus its own
+      # SSH key and known_hosts. The runner allows this one mount.
+      volumes:
+        - /etc/deploy:/etc/deploy:ro
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Into the places a manual run on the Mac finds them, so scripts/deploy runs the same in both.
+      - name: Use crazy-diamond's credentials
+        run: |
+          set -eu
+          install -d -m 700 ~/.ssh
+          install -m 600 /etc/deploy/id_ed25519 ~/.ssh/id_ed25519
+          install -m 644 /etc/deploy/known_hosts ~/.ssh/known_hosts
+          install -m 600 /etc/deploy/terraform.tfvars /etc/deploy/backend.credentials.hcl terraform/
+          echo "TF_VAR_ssh_public_key_path=/etc/deploy/admin.pub" >> "$GITHUB_ENV"
+
+      - name: Plan
+        id: plan
+        if: github.event_name == 'pull_request'
+        run: |
+          set -o pipefail
+          scripts/deploy plan 2>&1 | tee /tmp/deploy-plan.txt
+
+      - name: Post the plan on the pull request
+        if: always() && github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUTCOME: ${{ steps.plan.outcome }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          COMMENTS_URL: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+        run: |
+          set -eu
+          if [ "$OUTCOME" = success ]; then
+            status="merging applies this."
+          else
+            status="**a merge won't apply this** (the end of the output says why)."
+          fi
+          log=$(cat /tmp/deploy-plan.txt 2>/dev/null || echo "The plan step wrote no output.")
+          # Forgejo caps a comment's length; the run keeps the whole log.
+          if [ ${#log} -gt 60000 ]; then log="${log:0:60000}"$'\n'"... cut off here: the run has the rest."; fi
+          body=$(printf 'Deploy plan for %s: %s\n\n<details open><summary>terraform plan, then the playbooks in --check</summary>\n\n````\n%s\n````\n\n</details>\n\n[The run](%s)\n' \
+            "${SHA:0:7}" "$status" "$log" "$RUN_URL")
+          jq -n --arg body "$body" '{body: $body}' \
+            | curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" --data @- "$COMMENTS_URL" >/dev/null
+
+      - name: Apply
+        if: github.event_name == 'push'
+        run: scripts/deploy apply

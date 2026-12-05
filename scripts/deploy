@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Plans or applies the homelab: Terraform first, then the playbooks.
+#
+#   scripts/deploy plan    # terraform plan, then each playbook in --check --diff. Changes nothing.
+#   scripts/deploy apply   # terraform apply, unless plan-guard refuses the plan, then each playbook for real.
+#
+# .forgejo/workflows/deploy.yml runs plan on each pull request and apply on each merge to main, on crazy-diamond.
+# It runs the same on the Mac: it reads terraform/terraform.tfvars and terraform/backend.credentials.hcl like a
+# manual run does.
+#
+# Exits 0 when everything planned or applied, 1 when something failed or plan-guard refused the plan.
+# A refused plan applies nothing at all, not even the playbooks, since they may need what Terraform would create.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+mode=${1:-}
+case "$mode" in
+  plan | apply) ;;
+  *) echo "Usage: scripts/deploy plan|apply" >&2; exit 64 ;;
+esac
+
+# crazy-diamond.yml isn't here: run from crazy-diamond it would restart the runner doing the run. Apply it from the Mac.
+playbooks=(proxmox-host runner hermit)
+# Any change to these is applied by hand from the Mac (plan-guard): crazy-diamond runs this script, and an update can
+# reboot it mid-apply; forgejo holds the only copy of its data.
+protected=(proxmox_virtual_environment_vm.crazy_diamond proxmox_virtual_environment_container.forgejo)
+
+planfile=deploy.tfplan # *.tfplan is git-ignored: a plan file holds secret values in plain text
+trap 'rm -f terraform/$planfile' EXIT
+tf() { terraform -chdir=terraform "$@"; }
+
+echo "== terraform init"
+tf init -input=false -no-color -lockfile=readonly -backend-config=backend.credentials.hcl >/dev/null || exit 1
+
+echo "== terraform plan"
+tf plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out="$planfile"
+case $? in
+  0) tf_changes=false ;;
+  2) tf_changes=true ;;
+  *) echo "terraform plan failed."; exit 1 ;;
+esac
+
+guard_ok=true
+if $tf_changes; then
+  echo "== plan-guard"
+  tf show -json "$planfile" | scripts/plan-guard "${protected[@]}" || guard_ok=false
+fi
+
+if [ "$mode" = plan ]; then
+  failed=()
+  $guard_ok || failed+=("plan-guard refused the Terraform plan")
+  for playbook in "${playbooks[@]}"; do
+    echo "== ansible $playbook (check)"
+    (cd ansible && ansible-playbook -i inventory/hosts.yml "playbooks/$playbook.yml" --check --diff) \
+      || failed+=("$playbook check failed")
+  done
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "Not mergeable as is:"
+    printf '  %s\n' "${failed[@]}"
+    exit 1
+  fi
+  echo "Plan done. Merging applies the Terraform plan above, then runs the playbooks."
+  exit 0
+fi
+
+$guard_ok || { echo "Applied nothing."; exit 1; }
+if $tf_changes; then
+  echo "== terraform apply"
+  tf apply -input=false -no-color "$planfile" || exit 1
+fi
+for playbook in "${playbooks[@]}"; do
+  echo "== ansible $playbook"
+  (cd ansible && ansible-playbook -i inventory/hosts.yml "playbooks/$playbook.yml") \
+    || { echo "$playbook failed; the playbooks after it didn't run."; exit 1; }
+done
+echo "Applied."
