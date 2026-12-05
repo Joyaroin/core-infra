@@ -18,6 +18,10 @@ resource "proxmox_virtual_environment_vm" "hermit" {
 
   memory {
     dedicated = 7168
+    # Turns the balloon device on, with its floor at the full size so Proxmox never takes memory back. The device is
+    # there for its reports: the UI shows the guest's own memory use (page cache counts as used) instead of the host's
+    # view, and freed pages go back to joseph. Adding it to a running VM reboots the VM.
+    floating = 7168
   }
 
   disk {
@@ -96,6 +100,7 @@ resource "proxmox_virtual_environment_vm" "echoes" {
 
   memory {
     dedicated = 9216 # leaves about 6 GB of jotaro's 15 for the host and later guests
+    floating  = 9216 # the balloon device, for the guest's own memory reports; see hermit
   }
 
   disk {
