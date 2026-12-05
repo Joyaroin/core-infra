@@ -1,0 +1,277 @@
+# Sets up crazy-diamond as this repo's deploy runner: it runs .forgejo/workflows/deploy.yml, which plans on each pull
+# request and applies on each merge. Run it from the Mac, never from CI: it restarts the runner it sets up.
+# Run with a Tailscale auth key (tag:deploy) the first time:
+#   ansible-playbook playbooks/crazy-diamond.yml -e tailscale_authkey=tskey-...
+#
+# What it can do is what the Mac can do: it gets copies of terraform.tfvars and backend.credentials.hcl from this Mac,
+# and its own SSH key, which this playbook lets into every host the deploy touches. So it is registered to this repo
+# only: no other repo's jobs run here.
+- name: Deploy runner
+  hosts: deployers
+  become: true
+
+  vars:
+    runner_version: "13.2.1"
+    forgejo_url: https://git.tailf69bc5.ts.net
+    # The image a job runs in when it names none. deploy.yml names the CI image, so this is only a fallback.
+    # Renovate keeps the digest current (renovate.json).
+    runner_image: "node:22.23.5-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb"
+    runner_home: /var/lib/forgejo-runner
+    # Read only by the deploy jobs, which mount it (deploy.yml). Root only on the VM.
+    deploy_dir: /etc/deploy
+    terraform_dir: "{{ playbook_dir }}/../../terraform"
+    # The tailnet names deploy jobs use, by Tailscale IP: neither this VM nor its job containers use Tailscale's DNS.
+    tailnet_hosts:
+      git.tailf69bc5.ts.net: 100.95.34.20
+      joseph.tailf69bc5.ts.net: 100.73.210.105
+      jotaro.tailf69bc5.ts.net: 100.109.111.6
+    # Every host scripts/deploy reaches, so crazy-diamond's key goes into each and each host key into its known_hosts.
+    deploy_targets: "{{ groups['proxmox'] + groups['runners'] + groups['k3s'] }}"
+
+  tasks:
+    - name: Install the guest agent and Docker
+      ansible.builtin.apt:
+        name:
+          - qemu-guest-agent
+          - docker.io
+          - acl # lets Ansible run tasks as the forgejo-runner user
+        update_cache: true
+
+    - name: Start the guest agent
+      ansible.builtin.service:
+        name: qemu-guest-agent
+        state: started
+
+    # Each change to ci/ makes a new CI image of a few GB, and the disk is 20 GB. Removing every image not used in the
+    # last week only costs the next job a pull.
+    - name: Install the weekly Docker prune
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: docker-prune.service
+          content: |
+            [Unit]
+            Description=Prune unused Docker data
+            Requires=docker.service
+            After=docker.service
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/bin/docker system prune --all --force --filter until=168h
+        - name: docker-prune.timer
+          content: |
+            [Unit]
+            Description=Prune unused Docker data weekly
+
+            [Timer]
+            OnCalendar=weekly
+            RandomizedDelaySec=1h
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Start the weekly Docker prune
+      ansible.builtin.systemd_service:
+        name: docker-prune.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Install Tailscale
+      ansible.builtin.shell: set -o pipefail && curl -fsSL https://tailscale.com/install.sh | sh
+      args:
+        creates: /usr/bin/tailscale
+        executable: /bin/bash
+
+    - name: Check whether Tailscale is logged in
+      ansible.builtin.command: tailscale status
+      register: tailscale_status
+      changed_when: false
+      failed_when: false
+      check_mode: false # run even in --check, so drift checks see it
+
+    - name: Join the tailnet
+      # accept-dns=false: crazy-diamond uses its own DNS, not the tailnet's, like echoes.
+      ansible.builtin.command: tailscale up --authkey={{ tailscale_authkey }} --hostname=crazy-diamond --accept-dns=false
+      when: tailscale_status.rc != 0
+      changed_when: true # runs only when it isn't logged in yet
+      no_log: true
+
+    # The template is what cloud-init rebuilds /etc/hosts from on every boot.
+    - name: Make the tailnet names resolve
+      ansible.builtin.lineinfile:
+        path: "{{ item.0 }}"
+        line: "{{ item.1.value }} {{ item.1.key }}"
+      loop: "{{ ['/etc/hosts', '/etc/cloud/templates/hosts.debian.tmpl'] | product(tailnet_hosts | dict2items) | list }}"
+
+    - name: Create the deploy folder
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    # The same files a manual run reads on the Mac. no_log and diff: false keep the values out of the output.
+    - name: Copy the Terraform variables and the state key from the Mac
+      ansible.builtin.copy:
+        src: "{{ terraform_dir }}/{{ item }}"
+        dest: "{{ deploy_dir }}/{{ item }}"
+        mode: "0600"
+      loop:
+        - terraform.tfvars
+        - backend.credentials.hcl
+      no_log: true
+      diff: false
+
+    # Terraform puts this key into the VMs it creates (var.ssh_public_key_path). The deploy has to pass the same one,
+    # or every plan would change the VMs' keys.
+    - name: Copy the Mac's public SSH key, which Terraform gives the VMs
+      ansible.builtin.copy:
+        src: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/id_ed25519.pub"
+        dest: "{{ deploy_dir }}/admin.pub"
+        mode: "0644"
+
+    - name: Make crazy-diamond's own SSH key
+      community.crypto.openssh_keypair:
+        path: "{{ deploy_dir }}/id_ed25519"
+        type: ed25519
+        comment: crazy-diamond deploy
+      register: deploy_key
+
+    # As each host's own login user (root on the Proxmox hosts, adham on the guests), the user scripts/deploy logs in as.
+    - name: Let crazy-diamond's key into every host the deploy touches
+      ansible.posix.authorized_key:
+        user: "{{ hostvars[item].ansible_user }}"
+        key: "{{ deploy_key.public_key }}"
+      delegate_to: "{{ item }}"
+      become: false # already the right user, and Proxmox has no sudo
+      loop: "{{ deploy_targets }}"
+      when: deploy_key.public_key is defined # a first --check run hasn't made the key yet
+
+    # Read over the Mac's own SSH connection, which already checked these keys, so crazy-diamond trusts the same hosts.
+    - name: Read each host's SSH host key
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: "{{ item }}"
+      become: false
+      loop: "{{ deploy_targets }}"
+      register: host_keys
+
+    # Under the name SSH is given: the address for a guest, and the tailnet name for a host, also when it's a jump.
+    - name: Trust those host keys for the deploy
+      ansible.builtin.known_hosts:
+        path: "{{ deploy_dir }}/known_hosts"
+        name: "{{ hostvars[item.item].ansible_host }}"
+        key: "{{ hostvars[item.item].ansible_host }} {{ (item.content | b64decode).split()[:2] | join(' ') }}"
+      loop: "{{ host_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Create the runner user
+      ansible.builtin.user:
+        name: forgejo-runner
+        system: true
+        home: "{{ runner_home }}"
+        groups: docker
+        append: true
+
+    - name: Download the runner
+      ansible.builtin.get_url:
+        url: "https://code.forgejo.org/forgejo/runner/releases/download/v{{ runner_version }}/forgejo-runner-{{ runner_version }}-linux-amd64"
+        dest: /usr/local/bin/forgejo-runner
+        mode: "0755"
+
+    - name: Write the runner config
+      ansible.builtin.copy:
+        dest: "{{ runner_home }}/config.yml"
+        owner: forgejo-runner
+        group: forgejo-runner
+        mode: "0640"
+        content: |
+          runner:
+            file: .runner
+            capacity: 1 # one job at a time, so a plan and an apply never overlap
+            timeout: 1h
+            labels: ["deploy:docker://{{ runner_image }}"]
+          cache:
+            enabled: false
+          container:
+            # Job containers can't use Tailscale's DNS, so point them at the tailnet IPs directly.
+            options: "{% for name, ip in tailnet_hosts.items() %}--add-host={{ name }}:{{ ip }} {% endfor %}"
+            # The only folder a job may mount: deploy.yml mounts it read-only.
+            valid_volumes: ["{{ deploy_dir }}"]
+            docker_host: "-"
+      # The daemon reads its config only at start. Restarting it kills a running job.
+      notify: Restart the runner
+
+    - name: Check whether the runner is registered
+      ansible.builtin.stat:
+        path: "{{ runner_home }}/.runner"
+      register: runner_file
+
+    # Scoped to this repo, so jobs from other repos never run here.
+    - name: Get a registration token from forgejo
+      ansible.builtin.command: >-
+        pct exec 203 -- su git -s /bin/sh -c
+        "/usr/local/bin/forgejo forgejo-cli actions generate-runner-token --scope adham/core-infra --config /etc/forgejo/app.ini"
+      delegate_to: joseph
+      become: false # already root there, and Proxmox has no sudo
+      register: runner_token
+      when: not runner_file.stat.exists
+      changed_when: false # a token that only lets a runner register; nothing on forgejo changes until it's used
+      no_log: true
+
+    - name: Register the runner
+      ansible.builtin.command: >-
+        forgejo-runner register --no-interactive
+        --instance {{ forgejo_url }}
+        --token {{ runner_token.stdout }}
+        --name crazy-diamond
+        --labels deploy:docker://{{ runner_image }}
+      args:
+        chdir: "{{ runner_home }}"
+      become: true
+      become_user: forgejo-runner
+      when: not runner_file.stat.exists
+      changed_when: true # runs only when it isn't registered yet
+      no_log: true
+
+    - name: Install the runner service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/forgejo-runner.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Forgejo Runner
+          After=docker.service network-online.target
+          Wants=docker.service network-online.target
+
+          [Service]
+          User=forgejo-runner
+          Group=forgejo-runner
+          WorkingDirectory={{ runner_home }}
+          ExecStart=/usr/local/bin/forgejo-runner daemon --config {{ runner_home }}/config.yml
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start the runner
+      ansible.builtin.systemd_service:
+        name: forgejo-runner
+        state: started
+        enabled: true
+        daemon_reload: true
+
+  handlers:
+    - name: Restart the runner
+      ansible.builtin.systemd_service:
+        name: forgejo-runner
+        state: restarted

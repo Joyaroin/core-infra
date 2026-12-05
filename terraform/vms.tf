@@ -135,3 +135,63 @@ resource "proxmox_virtual_environment_vm" "echoes" {
     }
   }
 }
+
+# Deploy runner (Forgejo Actions, this repo only). Runs .forgejo/workflows/deploy.yml: a plan on each pull request,
+# an apply on each merge. Unlike echoes it can reach both Proxmox APIs and SSH into every host, so it runs no other
+# repo's jobs. Disposable: rebuilt from code, not backed up. Ansible sets it up: ansible/playbooks/crazy-diamond.yml
+resource "proxmox_virtual_environment_vm" "crazy_diamond" {
+  provider      = proxmox.jotaro
+  name          = "crazy-diamond"
+  node_name     = "jotaro"
+  vm_id         = 206
+  scsi_hardware = "virtio-scsi-single"
+
+  agent {
+    enabled = true
+    # The guest agent isn't in the cloud image; Ansible installs it.
+    wait_for_ip {
+      disabled = true
+    }
+  }
+
+  cpu {
+    cores = 2 # shared with echoes; one deploy job runs at a time
+    type  = "host"
+  }
+
+  memory {
+    dedicated = 2048
+  }
+
+  disk {
+    datastore_id = var.vm_datastore
+    import_from  = proxmox_download_file.ubuntu_2404_jotaro.id
+    interface    = "scsi0"
+    size         = 20
+    discard      = "on"
+    iothread     = true
+    ssd          = true
+  }
+
+  network_device {
+    bridge = "vmbr0"
+  }
+
+  operating_system {
+    type = "l26"
+  }
+
+  initialization {
+    ip_config {
+      ipv4 {
+        address = "192.168.2.16/24"
+        gateway = var.gateway
+      }
+    }
+
+    user_account {
+      username = "adham"
+      keys     = [trimspace(file(pathexpand(var.ssh_public_key_path)))]
+    }
+  }
+}

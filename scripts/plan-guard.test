@@ -1,0 +1,53 @@
+#!/bin/bash
+# Tests for plan-guard. Usage: scripts/plan-guard.test scripts/plan-guard
+# Each case feeds the guard a cut-down `terraform show -json` plan and checks its exit code and what it names.
+set -u
+GUARD="$1"
+fails=0
+
+# plan <address> <actions as JSON> ...: a plan whose resource_changes hold one entry per pair.
+plan() {
+  local changes=""
+  while [ $# -gt 0 ]; do
+    changes+="${changes:+,}{\"address\":\"$1\",\"change\":{\"actions\":$2}}"
+    shift 2
+  done
+  echo "{\"format_version\":\"1.2\",\"resource_changes\":[$changes]}"
+}
+
+# check <name> <expected exit> <text the output must contain, or ""> <input> [guard args...]
+check() {
+  local name="$1" want="$2" text="$3" input="$4" out status
+  shift 4
+  out=$(printf '%s' "$input" | "$GUARD" "$@" 2>&1)
+  status=$?
+  if [ "$status" -eq "$want" ] && [[ "$out" == *"$text"* ]]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name"
+    echo "  expected exit $want and output containing: $text"
+    echo "  got exit $status and output: $out"
+    fails=$((fails + 1))
+  fi
+}
+
+check "no changes passes" 0 "" '{"format_version":"1.2"}'
+check "creates and updates pass" 0 "" \
+  "$(plan proxmox_virtual_environment_vm.new '["create"]' tailscale_acl.policy '["update"]')"
+check "a data source read passes" 0 "" "$(plan data.proxmox_virtual_environment_nodes.all '["read"]')"
+check "a destroy is refused" 1 "destroy proxmox_virtual_environment_vm.hermit" \
+  "$(plan proxmox_virtual_environment_vm.hermit '["delete"]')"
+check "a replace is refused" 1 "replace proxmox_virtual_environment_container.forgejo" \
+  "$(plan proxmox_virtual_environment_container.forgejo '["delete","create"]')"
+check "a create-before-destroy replace is refused" 1 "replace proxmox_virtual_environment_vm.echoes" \
+  "$(plan proxmox_virtual_environment_vm.echoes '["create","delete"]')"
+check "every refused resource is named" 1 "destroy b.two" \
+  "$(plan a.one '["delete"]' b.two '["delete"]' c.three '["update"]')"
+check "an update to a protected resource is refused" 1 "change vm.deployer" \
+  "$(plan vm.deployer '["update"]')" vm.deployer
+check "a no-op on a protected resource passes" 0 "" "$(plan vm.deployer '["no-op"]')" vm.deployer
+check "an update to an unprotected resource passes" 0 "" "$(plan vm.other '["update"]')" vm.deployer
+check "input that isn't a plan is refused" 2 "" 'not json'
+check "empty input is refused" 2 "" ''
+
+if [ "$fails" -eq 0 ]; then echo "All plan-guard tests passed."; else echo "$fails plan-guard test(s) failed."; exit 1; fi

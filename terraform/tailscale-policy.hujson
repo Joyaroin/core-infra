@@ -4,10 +4,13 @@
 		"tag:k8s":          ["tag:k8s-operator"],
 		"tag:ci":           ["autogroup:admin"],
 		"tag:worker":       ["autogroup:admin"],
+		"tag:deploy":       ["autogroup:admin"],
 	},
 
 	"hosts": {
-		"git": "100.95.34.20",
+		"git":    "100.95.34.20",
+		"joseph": "100.73.210.105",
+		"jotaro": "100.109.111.6",
 	},
 
 	"grants": [
@@ -18,11 +21,19 @@
 			"ip":  ["*"],
 		},
 
-		// CI and agent workers can only reach Forgejo over HTTPS.
+		// CI, agent workers and the deploy runner reach Forgejo over HTTPS. CI and workers reach nothing else.
 		{
-			"src": ["tag:ci", "tag:worker"],
+			"src": ["tag:ci", "tag:worker", "tag:deploy"],
 			"dst": ["git"],
 			"ip":  ["tcp:443"],
+		},
+
+		// crazy-diamond, the deploy runner, also reaches both Proxmox hosts: their APIs for Terraform, SSH for Ansible.
+		// It gets to the guests by jumping through the hosts, as the Mac does.
+		{
+			"src": ["tag:deploy"],
+			"dst": ["joseph", "jotaro"],
+			"ip":  ["tcp:22", "tcp:8006"],
 		},
 	],
 
@@ -36,7 +47,8 @@
 		},
 	],
 
-	// Refuses to save if CI or workers could reach either Proxmox UI, hermit or hamon.
+	// Refuses to save if CI or workers could reach either Proxmox UI, hermit or hamon, or if the deploy runner lost
+	// what it deploys with. A policy that cut it off mid-apply would leave the apply half done.
 	"tests": [
 		{
 			"src":    "tag:ci",
@@ -47,6 +59,11 @@
 			"src":    "tag:worker",
 			"accept": ["git:443"],
 			"deny":   ["100.73.210.105:8006", "100.109.111.6:8006", "100.80.32.26:22", "100.96.209.92:22"],
+		},
+		{
+			"src":    "tag:deploy",
+			"accept": ["git:443", "joseph:22", "joseph:8006", "jotaro:22", "jotaro:8006"],
+			"deny":   ["100.80.32.26:22", "100.96.209.92:22"],
 		},
 	],
 }

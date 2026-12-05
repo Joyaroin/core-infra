@@ -3,12 +3,21 @@
   "extends": [
     "local>adham/ci//renovate/default"
   ],
+  "packageRules": [
+    {
+      "description": "Nothing merges itself here: a merge applies it to the homelab (deploy.yml), so a person reads the plan on the PR first. Comes after the shared preset's rules, so it wins.",
+      "matchPackageNames": [
+        "*"
+      ],
+      "automerge": false
+    }
+  ],
   "customManagers": [
     {
-      "description": "The runner's default job image in the runner playbook, pinned by digest.",
+      "description": "The runners' default job image in the runner and deploy runner playbooks, pinned by digest.",
       "customType": "regex",
       "managerFilePatterns": [
-        "/(^|/)ansible/playbooks/runner\\.yml$/"
+        "/(^|/)ansible/playbooks/(runner|crazy-diamond)\\.yml$/"
       ],
       "matchStrings": [
         "runner_image: \"(?<depName>[^:\"]+):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[0-9a-f]{64})\""
