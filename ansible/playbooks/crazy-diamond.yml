@@ -3,9 +3,10 @@
 # Run with a Tailscale auth key (tag:deploy) the first time:
 #   ansible-playbook playbooks/crazy-diamond.yml -e tailscale_authkey=tskey-...
 #
-# What it can do is what the Mac can do: it gets copies of terraform.tfvars and backend.credentials.hcl from this Mac,
-# and its own SSH key, which this playbook lets into every host the deploy touches. So it is registered to this repo
-# only: no other repo's jobs run here.
+# It has its own credentials, with less than the Mac's, copied from terraform/deploy/ on this Mac (git-ignored, made by
+# hand: docs/rebuild.md): a read-only Proxmox token per host, its own Tailscale OAuth client and its own R2 key. Its SSH
+# key gets a shell on the guests it deploys (echoes, hermit), but on joseph and jotaro it can only pass through to them.
+# It is registered to this repo only: no other repo's jobs run here.
 - name: Deploy runner
   hosts: deployers
   become: true
@@ -19,14 +20,19 @@
     runner_home: /var/lib/forgejo-runner
     # Read only by the deploy jobs, which mount it (deploy.yml). Root only on the VM.
     deploy_dir: /etc/deploy
-    terraform_dir: "{{ playbook_dir }}/../../terraform"
+    deploy_credentials: "{{ playbook_dir }}/../../terraform/deploy"
     # The tailnet names deploy jobs use, by Tailscale IP: neither this VM nor its job containers use Tailscale's DNS.
     tailnet_hosts:
       git.tailf69bc5.ts.net: 100.95.34.20
       joseph.tailf69bc5.ts.net: 100.73.210.105
       jotaro.tailf69bc5.ts.net: 100.109.111.6
-    # Every host scripts/deploy reaches, so crazy-diamond's key goes into each and each host key into its known_hosts.
+    # Every host scripts/deploy --ci reaches, so each host key goes into crazy-diamond's known_hosts.
     deploy_targets: "{{ groups['proxmox'] + groups['runners'] + groups['k3s'] }}"
+    # The guests crazy-diamond deploys, by the Proxmox host Ansible jumps through to reach them (the inventory's
+    # ProxyJump). On a Proxmox host its key can open a connection to these guests' SSH and nothing else.
+    jump_guests:
+      joseph: [hermit]
+      jotaro: [echoes]
 
   tasks:
     - name: Install the guest agent and Docker
@@ -117,10 +123,31 @@
         group: root
         mode: "0700"
 
-    # The same files a manual run reads on the Mac. no_log and diff: false keep the values out of the output.
-    - name: Copy the Terraform variables and the state key from the Mac
+    # Checked first because the copy below hides its errors (no_log), so a missing file would fail it with no reason.
+    - name: Look for crazy-diamond's credentials on this Mac
+      ansible.builtin.stat:
+        path: "{{ deploy_credentials }}/{{ item }}"
+      delegate_to: localhost
+      become: false
+      loop:
+        - terraform.tfvars
+        - backend.credentials.hcl
+      register: credential_files
+      check_mode: false
+
+    - name: Check crazy-diamond's credentials are on this Mac
+      ansible.builtin.assert:
+        that: credential_files.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          Missing from terraform/deploy/: {{ credential_files.results | rejectattr('stat.exists') | map(attribute='item')
+          | join(', ') }}. They hold crazy-diamond's own credentials; docs/rebuild.md (step 4) says how to make them.
+        quiet: true
+
+    # The same two files a manual run reads, but crazy-diamond's own. no_log and diff: false keep the values out of the
+    # output.
+    - name: Copy crazy-diamond's Terraform variables and state key
       ansible.builtin.copy:
-        src: "{{ terraform_dir }}/{{ item }}"
+        src: "{{ deploy_credentials }}/{{ item }}"
         dest: "{{ deploy_dir }}/{{ item }}"
         mode: "0600"
       loop:
@@ -144,15 +171,29 @@
         comment: crazy-diamond deploy
       register: deploy_key
 
-    # As each host's own login user (root on the Proxmox hosts, adham on the guests), the user scripts/deploy logs in as.
-    - name: Let crazy-diamond's key into every host the deploy touches
+    # The user the playbooks log in as, with sudo: what running the runner and hermit playbooks takes.
+    - name: Let crazy-diamond's key into the guests it deploys
       ansible.posix.authorized_key:
         user: "{{ hostvars[item].ansible_user }}"
         key: "{{ deploy_key.public_key }}"
       delegate_to: "{{ item }}"
-      become: false # already the right user, and Proxmox has no sudo
-      loop: "{{ deploy_targets }}"
+      become: false # already the right user
+      loop: "{{ jump_guests.values() | flatten }}"
       when: deploy_key.public_key is defined # a first --check run hasn't made the key yet
+
+    # As root, the user the inventory's ProxyJump names, but restricted: no shell, no commands, and connections only
+    # to its guests' SSH. So crazy-diamond can't change joseph or jotaro, forgejo or the backups.
+    - name: Let crazy-diamond's key through the Proxmox hosts, and only through
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ deploy_key.public_key }}"
+        key_options: >-
+          restrict,port-forwarding,command="/bin/false",{% for guest in jump_guests[item] %}permitopen="{{
+          hostvars[guest].ansible_host }}:22"{{ '' if loop.last else ',' }}{% endfor %}
+      delegate_to: "{{ item }}"
+      become: false # already root, and Proxmox has no sudo
+      loop: "{{ jump_guests.keys() | list }}"
+      when: deploy_key.public_key is defined
 
     # Read over the Mac's own SSH connection, which already checked these keys, so crazy-diamond trusts the same hosts.
     - name: Read each host's SSH host key

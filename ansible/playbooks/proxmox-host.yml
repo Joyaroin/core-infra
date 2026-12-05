@@ -29,6 +29,19 @@
       - VM.GuestAgent.Audit # lets Terraform read IPs from the guest agent
       - VM.Migrate
       - VM.PowerMgmt
+    # crazy-diamond's account (the deploy runner): enough for terraform plan to read every resource, and nothing that
+    # changes anything. Its token is made by hand, like the Mac's (docs/rebuild.md).
+    deploy_role: DeployRead
+    deploy_user: deploy@pve
+    deploy_privs:
+      - Datastore.Audit
+      - Pool.Audit
+      - Sys.Audit
+      - VM.Audit
+      - VM.GuestAgent.Audit # lets Terraform read IPs from the guest agent
+    pve_accounts:
+      - { user: "{{ terraform_user }}", role: "{{ terraform_role }}", privs: "{{ terraform_privs }}" }
+      - { user: "{{ deploy_user }}", role: "{{ deploy_role }}", privs: "{{ deploy_privs }}" }
     # A host with a backup volume (backup_volume_size in the inventory) keeps
     # its backups there, so `local`, on the small root disk, can't hold any.
     local_storage_content: "{{ ['import', 'iso', 'vztmpl'] + ([] if backup_volume_size is defined else ['backup']) }}"
@@ -58,29 +71,44 @@
     - name: Turn the raw output into variables
       ansible.builtin.set_fact:
         local_disabled: "{{ (pve_reads.results[3].stdout | from_json).disable | default(0) | int == 1 }}"
-        current_role: "{{ pve_reads.results[0].stdout | from_json | selectattr('roleid', 'equalto', terraform_role) | first | default(None) }}"
-        user_exists: "{{ pve_reads.results[1].stdout | from_json | selectattr('userid', 'equalto', terraform_user) | list | length > 0 }}"
-        acl_exists: "{{ pve_reads.results[2].stdout | from_json | selectattr('ugid', 'equalto', terraform_user) | selectattr('path', 'equalto', '/') | selectattr('roleid', 'equalto', terraform_role) | list | length > 0 }}"
+        current_roles: "{{ pve_reads.results[0].stdout | from_json | items2dict(key_name='roleid', value_name='privs') }}"
+        current_users: "{{ pve_reads.results[1].stdout | from_json | map(attribute='userid') | list }}"
+        current_acls: "{{ pve_reads.results[2].stdout | from_json }}"
         current_content: "{{ (pve_reads.results[3].stdout | from_json).content.split(',') }}"
         backups_storage_exists: "{{ pve_reads.results[4].stdout | from_json | selectattr('storage', 'equalto', 'backups') | list | length > 0 }}"
 
-    - name: Create the Terraform role
-      ansible.builtin.command: pveum role add {{ terraform_role }} -privs "{{ terraform_privs | join(' ') }}"
-      when: current_role is none
+    # For each account: the Mac's Terraform user and crazy-diamond's read-only one.
+    - name: Create the roles
+      ansible.builtin.command: pveum role add {{ item.role }} -privs "{{ item.privs | join(' ') }}"
+      loop: "{{ pve_accounts }}"
+      loop_control:
+        label: "{{ item.role }}"
+      when: item.role not in current_roles
 
-    - name: Fix the Terraform role's privileges if they differ
-      ansible.builtin.command: pveum role modify {{ terraform_role }} -privs "{{ terraform_privs | join(' ') }}"
+    - name: Fix a role's privileges if they differ
+      ansible.builtin.command: pveum role modify {{ item.role }} -privs "{{ item.privs | join(' ') }}"
+      loop: "{{ pve_accounts }}"
+      loop_control:
+        label: "{{ item.role }}"
       when:
-        - current_role is not none
-        - current_role.privs.split(',') | symmetric_difference(terraform_privs) | length > 0
+        - item.role in current_roles
+        - current_roles[item.role].split(',') | symmetric_difference(item.privs) | length > 0
 
-    - name: Create the Terraform user
-      ansible.builtin.command: pveum user add {{ terraform_user }}
-      when: not user_exists
+    - name: Create the users
+      ansible.builtin.command: pveum user add {{ item.user }}
+      loop: "{{ pve_accounts }}"
+      loop_control:
+        label: "{{ item.user }}"
+      when: item.user not in current_users
 
-    - name: Give the Terraform user its role on everything
-      ansible.builtin.command: pveum aclmod / -user {{ terraform_user }} -role {{ terraform_role }}
-      when: not acl_exists
+    - name: Give each user its role on everything
+      ansible.builtin.command: pveum aclmod / -user {{ item.user }} -role {{ item.role }}
+      loop: "{{ pve_accounts }}"
+      loop_control:
+        label: "{{ item.user }}"
+      when: >-
+        current_acls | selectattr('path', 'equalto', '/') | selectattr('ugid', 'equalto', item.user)
+        | selectattr('roleid', 'equalto', item.role) | list | length == 0
 
     - name: Set what the local storage can hold
       ansible.builtin.command: pvesm set local --content {{ local_storage_content | join(',') }}
