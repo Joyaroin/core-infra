@@ -2,28 +2,37 @@
 # Plans or applies the homelab: Terraform first, then the playbooks.
 #
 #   scripts/deploy plan    # terraform plan, then each playbook in --check --diff. Changes nothing.
-#   scripts/deploy apply   # terraform apply, unless plan-guard refuses the plan, then each playbook for real.
+#   scripts/deploy apply   # terraform apply (shows the plan and asks first), then each playbook for real.
+#   scripts/deploy --ci plan|apply
 #
-# .forgejo/workflows/deploy.yml runs plan on each pull request and apply on each merge to main, on crazy-diamond.
-# It runs the same on the Mac: it reads terraform/terraform.tfvars and terraform/backend.credentials.hcl like a
-# manual run does.
+# On the Mac it does everything: every Terraform change once you say yes, and every playbook. It reads
+# terraform/terraform.tfvars and terraform/backend.credentials.hcl, like a manual run.
 #
-# Exits 0 when everything planned or applied, 1 when something failed or plan-guard refused the plan.
-# A refused plan applies nothing at all, not even the playbooks, since they may need what Terraform would create.
+# --ci is how .forgejo/workflows/deploy.yml runs it on crazy-diamond (plan on each pull request, apply on each merge).
+# crazy-diamond has less than the Mac: a Proxmox token that can only read, and an SSH key that can only pass through
+# joseph and jotaro to the guests. So with --ci:
+#   - plan-guard refuses any plan that changes a Proxmox resource (or destroys or replaces anything), and a refused
+#     plan applies nothing at all, not even the playbooks, since they may need what Terraform would create.
+#   - only the guests' playbooks run (runner, hermit). proxmox-host.yml and crazy-diamond.yml are applied from the Mac.
+#
+# Exits 0 when everything planned or applied, 1 when something failed, plan-guard refused, or you said no.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
+ci=false
+if [ "${1:-}" = --ci ]; then ci=true; shift; fi
 mode=${1:-}
 case "$mode" in
   plan | apply) ;;
-  *) echo "Usage: scripts/deploy plan|apply" >&2; exit 64 ;;
+  *) echo "Usage: scripts/deploy [--ci] plan|apply" >&2; exit 64 ;;
 esac
 
-# crazy-diamond.yml isn't here: run from crazy-diamond it would restart the runner doing the run. Apply it from the Mac.
-playbooks=(proxmox-host runner hermit)
-# Any change to these is applied by hand from the Mac (plan-guard): crazy-diamond runs this script, and an update can
-# reboot it mid-apply; forgejo holds the only copy of its data.
-protected=(proxmox_virtual_environment_vm.crazy_diamond proxmox_virtual_environment_container.forgejo)
+if $ci; then
+  playbooks=(runner hermit)
+else
+  # crazy-diamond.yml last: it copies crazy-diamond's credentials and reaches every other host.
+  playbooks=(proxmox-host runner hermit crazy-diamond)
+fi
 
 planfile=deploy.tfplan # *.tfplan is git-ignored: a plan file holds secret values in plain text
 trap 'rm -f terraform/$planfile' EXIT
@@ -32,18 +41,24 @@ tf() { terraform -chdir=terraform "$@"; }
 echo "== terraform init"
 tf init -input=false -no-color -lockfile=readonly -backend-config=backend.credentials.hcl >/dev/null || exit 1
 
-echo "== terraform plan"
-tf plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out="$planfile"
-case $? in
-  0) tf_changes=false ;;
-  2) tf_changes=true ;;
-  *) echo "terraform plan failed."; exit 1 ;;
-esac
+# On the Mac, apply goes straight to terraform apply, which shows the plan and asks before changing anything.
+if ! $ci && [ "$mode" = apply ]; then
+  echo "== terraform apply"
+  tf apply -lock-timeout=5m || { echo "Terraform didn't apply; the playbooks didn't run."; exit 1; }
+else
+  echo "== terraform plan"
+  tf plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out="$planfile"
+  case $? in
+    0) tf_changes=false ;;
+    2) tf_changes=true ;;
+    *) echo "terraform plan failed."; exit 1 ;;
+  esac
 
-guard_ok=true
-if $tf_changes; then
-  echo "== plan-guard"
-  tf show -json "$planfile" | scripts/plan-guard "${protected[@]}" || guard_ok=false
+  guard_ok=true
+  if $ci && $tf_changes; then
+    echo "== plan-guard"
+    tf show -json "$planfile" | scripts/plan-guard 'proxmox_*' || guard_ok=false
+  fi
 fi
 
 if [ "$mode" = plan ]; then
@@ -55,18 +70,25 @@ if [ "$mode" = plan ]; then
       || failed+=("$playbook check failed")
   done
   if [ ${#failed[@]} -gt 0 ]; then
-    echo "Not mergeable as is:"
+    if $ci; then echo "Not mergeable as is:"; else echo "Failed:"; fi
     printf '  %s\n' "${failed[@]}"
     exit 1
   fi
-  echo "Plan done. Merging applies the Terraform plan above, then runs the playbooks."
+  if $ci; then
+    echo "Plan done. Merging applies the Terraform plan above, then runs the runner and hermit playbooks."
+    echo "Merging doesn't run proxmox-host.yml or crazy-diamond.yml: if this changes them, run scripts/deploy apply on the Mac."
+  else
+    echo "Plan done."
+  fi
   exit 0
 fi
 
-$guard_ok || { echo "Applied nothing."; exit 1; }
-if $tf_changes; then
-  echo "== terraform apply"
-  tf apply -input=false -no-color "$planfile" || exit 1
+if $ci; then
+  $guard_ok || { echo "Applied nothing."; exit 1; }
+  if $tf_changes; then
+    echo "== terraform apply"
+    tf apply -input=false -no-color "$planfile" || exit 1
+  fi
 fi
 for playbook in "${playbooks[@]}"; do
   echo "== ansible $playbook"

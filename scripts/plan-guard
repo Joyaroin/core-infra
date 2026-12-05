@@ -1,11 +1,12 @@
 #!/bin/bash
 # Refuses a Terraform plan that a merge shouldn't apply on its own. Reads `terraform show -json <planfile>` on stdin.
 #
-#   terraform -chdir=terraform show -json tfplan | scripts/plan-guard [address...]
+#   terraform -chdir=terraform show -json tfplan | scripts/plan-guard [address | type-prefix*]...
 #
-# Refused: any resource the plan destroys or replaces, and any change at all to an address named as an argument
-# (scripts/deploy names crazy-diamond, which runs the apply, and forgejo, which holds the only copy of its data).
-# Those plans are applied by hand from the Mac, after reading them.
+# Refused: any resource the plan destroys or replaces, and any change at all to a protected resource. An argument
+# protects one address (proxmox_virtual_environment_vm.hermit), or with a trailing * every resource whose type starts
+# with it (proxmox_* covers every Proxmox resource, in a module too). scripts/deploy --ci protects proxmox_*: its
+# Proxmox token can only read. Those plans are applied from the Mac, after reading them: scripts/deploy apply.
 #
 # Exits 0 when the plan may be applied, 1 when it's refused (naming each resource), 2 when the input isn't a plan.
 set -uo pipefail
@@ -16,14 +17,18 @@ if ! jq -e 'type == "object" and has("format_version")' >/dev/null 2>&1 <<<"$pla
   exit 2
 fi
 
-protected=$(printf '%s\n' "$@" | jq -R . | jq -s 'map(select(. != ""))')
+args=$(printf '%s\n' "$@" | jq -R . | jq -s 'map(select(. != ""))')
 
-refused=$(jq -r --argjson protected "$protected" '
-  .resource_changes // [] | .[]
+refused=$(jq -r --argjson args "$args" '
+  ($args | map(select(endswith("*") | not))) as $addresses
+  | ($args | map(select(endswith("*")) | rtrimstr("*"))) as $prefixes
+  | .resource_changes // [] | .[]
   | .change.actions as $a
+  | (.type // "") as $type
   | if ($a | index("delete")) then
       (if ($a | length) > 1 then "replace" else "destroy" end) + " " + .address
-    elif (.address | IN($protected[])) and ($a != ["no-op"]) and ($a != ["read"]) then
+    elif ($a != ["no-op"]) and ($a != ["read"])
+      and ((.address | IN($addresses[])) or any($prefixes[]; . as $p | $type | startswith($p))) then
       "change " + .address
     else empty end
 ' <<<"$plan") || { echo "plan-guard: couldn't read the plan's resource changes." >&2; exit 2; }
@@ -33,6 +38,6 @@ if [ -z "$refused" ]; then
   exit 0
 fi
 
-echo "plan-guard: refused. A merge doesn't apply this plan; apply it from the Mac after reading it:"
+echo "plan-guard: refused. A merge doesn't apply this plan; read it, then apply it from the Mac (scripts/deploy apply):"
 while IFS= read -r line; do echo "  $line"; done <<<"$refused"
 exit 1

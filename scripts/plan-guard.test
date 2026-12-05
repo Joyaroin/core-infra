@@ -5,11 +5,13 @@ set -u
 GUARD="$1"
 fails=0
 
-# plan <address> <actions as JSON> ...: a plan whose resource_changes hold one entry per pair.
+# plan <address> <actions as JSON> ...: a plan whose resource_changes hold one entry per pair. Each entry gets the
+# resource type Terraform would give it: the address without its module and data prefixes, up to the first dot.
 plan() {
-  local changes=""
+  local changes="" type
   while [ $# -gt 0 ]; do
-    changes+="${changes:+,}{\"address\":\"$1\",\"change\":{\"actions\":$2}}"
+    type=$(sed -E 's/^(module\.[^.]+\.)*(data\.)?//; s/\..*//' <<<"$1")
+    changes+="${changes:+,}{\"address\":\"$1\",\"type\":\"$type\",\"change\":{\"actions\":$2}}"
     shift 2
   done
   echo "{\"format_version\":\"1.2\",\"resource_changes\":[$changes]}"
@@ -47,6 +49,16 @@ check "an update to a protected resource is refused" 1 "change vm.deployer" \
   "$(plan vm.deployer '["update"]')" vm.deployer
 check "a no-op on a protected resource passes" 0 "" "$(plan vm.deployer '["no-op"]')" vm.deployer
 check "an update to an unprotected resource passes" 0 "" "$(plan vm.other '["update"]')" vm.deployer
+check "an update matching a protected prefix is refused" 1 "change proxmox_backup_job.hermit_weekly" \
+  "$(plan proxmox_backup_job.hermit_weekly '["update"]' tailscale_acl.policy '["update"]')" 'proxmox_*'
+check "a create matching a protected prefix is refused" 1 "change proxmox_download_file.ubuntu" \
+  "$(plan proxmox_download_file.ubuntu '["create"]')" 'proxmox_*'
+check "an update outside a protected prefix passes" 0 "" "$(plan tailscale_acl.policy '["update"]')" 'proxmox_*'
+check "a data source read matching a protected prefix passes" 0 "" \
+  "$(plan data.proxmox_virtual_environment_nodes.all '["read"]')" 'proxmox_*'
+check "a prefix matches the resource type, also inside a module" 1 "change module.x.proxmox_vm.a" \
+  "$(plan module.x.proxmox_vm.a '["update"]')" 'proxmox_*'
+check "a prefix doesn't match the middle of a type" 0 "" "$(plan tailscale_proxmox_thing.a '["update"]')" 'proxmox_*'
 check "input that isn't a plan is refused" 2 "" 'not json'
 check "empty input is refused" 2 "" ''
 

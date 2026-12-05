@@ -18,7 +18,8 @@ the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 | Tailscale OAuth client (for Terraform) | Bitwarden, and `terraform/terraform.tfvars` |
 | Gmail app password (the hosts' notifications) | Bitwarden. Pass it to `proxmox-host.yml` once, without spaces: `-e gmail_app_password=...` |
 | R2 key for the Terraform state | Bitwarden (`mediasafe/r2-terraform-state`), and `terraform/backend.credentials.hcl` |
-| crazy-diamond's copies of the two files above, and its own SSH key | `/etc/deploy` on crazy-diamond. `crazy-diamond.yml` copies the files from the Mac and makes the key, so there's nothing to keep |
+| crazy-diamond's own credentials: a read-only Proxmox token per host, a Tailscale OAuth client, an R2 key | Bitwarden (`homelab/crazy-diamond-*`), `terraform/deploy/terraform.tfvars` and `terraform/deploy/backend.credentials.hcl` on the Mac, and `/etc/deploy` on crazy-diamond, where `crazy-diamond.yml` copies them |
+| crazy-diamond's SSH key | `/etc/deploy` on crazy-diamond. `crazy-diamond.yml` makes it, so there's nothing to keep |
 
 ## 1. Proxmox hosts (manual)
 
@@ -47,6 +48,15 @@ separate hosts, not a Proxmox cluster. Do these steps on each one.
    `terraform@pve!provider=<secret>` in `terraform/terraform.tfvars` (see
    `terraform.tfvars.example`): joseph's as `proxmox_api_token`, jotaro's
    as `proxmox_jotaro_api_token`.
+
+   Then crazy-diamond's, which can only read (its role is `DeployRead`):
+
+   ```sh
+   pveum user token add deploy@pve plan --privsep 0
+   ```
+
+   It goes in `terraform/deploy/terraform.tfvars` the same way, as
+   `deploy@pve!plan=<secret>`.
 
 ## 2. Forgejo: restore, don't rebuild
 
@@ -98,9 +108,21 @@ ansible-playbook playbooks/crazy-diamond.yml -e tailscale_authkey=tskey-...  # t
 ```
 
 `crazy-diamond.yml` goes last because it reaches every other host: it lets
-crazy-diamond's SSH key in and trusts their host keys. Run it from the Mac,
-never from CI, and again whenever a host is rebuilt (its host key changes) or
-`terraform.tfvars` changes (crazy-diamond has a copy).
+crazy-diamond's SSH key into the guests, lets it through joseph and jotaro
+(and only through), and trusts their host keys. It needs crazy-diamond's own
+credentials on the Mac first, in `terraform/deploy/`:
+
+- `terraform.tfvars`: a copy of `terraform/terraform.tfvars` with crazy-diamond's
+  own secrets: the two `deploy@pve!plan` tokens (step 1), and a Tailscale OAuth
+  client of its own (admin console → Settings → OAuth clients, Policy File and
+  DNS write scopes).
+- `backend.credentials.hcl`: an R2 API token of its own (Cloudflare → R2 →
+  Manage API tokens, Object Read & Write, the `mediasafe-tfstate` bucket only).
+  R2 can't narrow a token below a bucket, so it can also read the Cloudflare
+  stack's state there.
+
+Run it from the Mac, never from CI, and again whenever a host is rebuilt (its
+host key changes) or a file in `terraform/deploy/` changes.
 
 The first run on a new host stops at SSH host key verification. Accept the
 key once:
@@ -129,9 +151,14 @@ in the rule for `main`:
   the one the PR showed.
 - Merges through pull requests only, with no direct pushes to `main`.
 
-When `scripts/plan-guard` refuses a plan (a destroy, a replace, or a change to
-crazy-diamond or forgejo), the merge applies nothing. Read the plan and apply
-it from the Mac: `scripts/deploy apply`.
+A merge applies the Tailscale policy and DNS, `runner.yml` and `hermit.yml`.
+crazy-diamond can't do the rest, so the Mac does, with `scripts/deploy apply`
+(it shows the Terraform plan and asks first, then runs every playbook):
+
+- any Proxmox change: plan-guard refuses the plan, and the merge applies
+  nothing at all, Tailscale included. Merge, then run `scripts/deploy apply`.
+- `proxmox-host.yml` and `crazy-diamond.yml`. The merge doesn't run them; the
+  weekly drift check notices if they're left unapplied.
 
 ## 5. Tailscale admin console (manual)
 

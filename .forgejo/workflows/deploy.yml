@@ -1,16 +1,18 @@
 # Plans on every pull request and applies on every merge to main. Runs on crazy-diamond, the deploy runner on jotaro
-# (ansible/playbooks/crazy-diamond.yml), which only this repo's jobs reach. Both run scripts/deploy, as a manual run on
-# the Mac does.
+# (ansible/playbooks/crazy-diamond.yml), which only this repo's jobs reach. Both run scripts/deploy --ci.
 #
-# Pull request: terraform plan, then each playbook in --check --diff, posted as a comment. A red run means a merge
-# won't apply it: plan-guard refused the plan (a destroy, a replace, or any change to crazy-diamond or forgejo), or a
-# check failed.
-# Merge: plans again and applies that plan, then runs the playbooks. It applies what the comment showed as long as the
+# Pull request: terraform plan, then the runner and hermit playbooks in --check --diff, posted as a comment. A red run
+# means a merge won't apply it: plan-guard refused the plan (any Proxmox change, a destroy or a replace), or a check
+# failed.
+# Merge: plans again and applies that plan, then runs those playbooks. It applies what the comment showed as long as the
 # PR was up to date with main when it merged (branch protection blocks outdated PRs) and nothing changed by hand since.
 # A refused plan applies nothing at all; read it and apply it from the Mac (scripts/deploy apply).
 #
-# Every job here can change both Proxmox hosts as root, and a pull request runs its own branch's code. So whoever can
-# push a branch to this repo can change the homelab: you, the agents and Renovate.
+# crazy-diamond has its own credentials, with less than the Mac's: a Proxmox token that can only read, an SSH key that
+# only passes through joseph and jotaro to hermit and echoes, its own Tailscale OAuth client and its own R2 key. So it
+# can't change the Proxmox hosts, forgejo or the backups; proxmox-host.yml, crazy-diamond.yml and every Proxmox change
+# are applied from the Mac. A pull request still runs its own branch's code here, so whoever can push a branch (you,
+# the agents and Renovate) can reach what crazy-diamond can: hermit and echoes as root, and the Tailscale policy.
 name: deploy
 on:
   pull_request:
@@ -33,8 +35,8 @@ jobs:
       credentials:
         username: adham
         password: ${{ secrets.REGISTRY_TOKEN }}
-      # crazy-diamond's credentials: the Mac's terraform.tfvars, backend.credentials.hcl and public key, plus its own
-      # SSH key and known_hosts. The runner allows this one mount.
+      # crazy-diamond's credentials (its own terraform.tfvars and backend.credentials.hcl, the Mac's public key, its SSH
+      # key and known_hosts). The runner allows this one mount.
       volumes:
         - /etc/deploy:/etc/deploy:ro
     defaults:
@@ -60,7 +62,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -o pipefail
-          scripts/deploy plan 2>&1 | tee /tmp/deploy-plan.txt
+          scripts/deploy --ci plan 2>&1 | tee /tmp/deploy-plan.txt
 
       - name: Post the plan on the pull request
         if: always() && github.event_name == 'pull_request'
@@ -80,11 +82,11 @@ jobs:
           log=$(cat /tmp/deploy-plan.txt 2>/dev/null || echo "The plan step wrote no output.")
           # Forgejo caps a comment's length; the run keeps the whole log.
           if [ ${#log} -gt 60000 ]; then log="${log:0:60000}"$'\n'"... cut off here: the run has the rest."; fi
-          body=$(printf 'Deploy plan for %s: %s\n\n<details open><summary>terraform plan, then the playbooks in --check</summary>\n\n````\n%s\n````\n\n</details>\n\n[The run](%s)\n' \
+          body=$(printf 'Deploy plan for %s: %s\n\n<details open><summary>terraform plan, then the runner and hermit playbooks in --check</summary>\n\n````\n%s\n````\n\n</details>\n\n[The run](%s)\n' \
             "${SHA:0:7}" "$status" "$log" "$RUN_URL")
           jq -n --arg body "$body" '{body: $body}' \
             | curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" --data @- "$COMMENTS_URL" >/dev/null
 
       - name: Apply
         if: github.event_name == 'push'
-        run: scripts/deploy apply
+        run: scripts/deploy --ci apply
