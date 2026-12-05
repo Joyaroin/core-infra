@@ -1,6 +1,6 @@
 # Sets up hermit as the k3s server. Argo CD and everything on the cluster come
-# from the gitops repo afterwards: bootstrap/install, then bootstrap/vault-unseal
-# (same disk) or the R2 restore in bootstrap/vault-restore-drill (new disk).
+# from the gitops repo afterwards: bootstrap/install, which also puts back the SOPS age key
+# from Bitwarden that decrypts the cluster's secrets.
 # A fresh VM needs a Tailscale auth key and the Forgejo registry password:
 #   ansible-playbook playbooks/hermit.yml -e tailscale_authkey=tskey-... -e registry_password=...
 - name: k3s server
@@ -32,7 +32,7 @@
         force: false
         mode: "0644"
 
-    # A reboot seals Vault, so reboots are done by hand, followed by an unseal.
+    # Reboots are done by hand, at a time someone chooses.
     - name: Never reboot for updates on its own
       ansible.builtin.copy:
         dest: /etc/apt/apt.conf.d/52homelab-no-reboot
@@ -92,12 +92,6 @@
       community.general.ufw:
         state: enabled
 
-    # Vault's PersistentVolume in the gitops repo points here.
-    - name: Create Vault's data directory
-      ansible.builtin.file:
-        path: /mnt/vault-data/raft
-        state: directory
-
     - name: Create /etc/rancher/k3s
       ansible.builtin.file:
         path: /etc/rancher/k3s
@@ -116,7 +110,7 @@
           cluster-init: true # embedded etcd, so another server can join later
           disable:
             - traefik # installed and owned by Argo CD
-          secrets-encryption: true # Secrets copied out of Vault aren't plaintext on disk
+          secrets-encryption: true # Secrets aren't plaintext in etcd on disk
           write-kubeconfig-mode: "0600"
           tls-san:
             - hermit

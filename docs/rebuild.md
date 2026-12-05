@@ -4,7 +4,7 @@ The order to bring everything back, and the steps that are still manual.
 Each step assumes the ones above it are done.
 
 **Two repos.** This one owns the two Proxmox hosts, joseph and jotaro, their guests and everything inside them
-up to Kubernetes. The cluster's contents (Argo CD, Vault, the apps) live in
+up to Kubernetes. The cluster's contents (Argo CD, the apps and their SOPS-encrypted secrets) live in
 the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 
 **Where the secrets are:**
@@ -12,8 +12,8 @@ the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 | Secret | Where |
 |---|---|
 | Proxmox API tokens (one per host) | `terraform/terraform.tfvars`, on the Mac only |
-| Vault unseal key and root token | Bitwarden |
-| Forgejo registry token (for hermit) | Bitwarden. hermit needs it to pull lab images before Vault exists, so it can't live in Vault |
+| SOPS age key (decrypts every cluster secret in the gitops repo) | Bitwarden (`homelab/sops-age-key`); the gitops repo's `bootstrap/install` reads it |
+| Forgejo registry token (for hermit) | Bitwarden. k3s needs it to pull lab images, so Ansible sets it on the node rather than the cluster |
 | Tailscale auth keys | Make a new one-off key each time: admin console → Settings → Keys |
 | Tailscale OAuth client (for Terraform) | Bitwarden, and `terraform/terraform.tfvars` |
 | Gmail app password (the hosts' notifications) | Bitwarden. Pass it to `proxmox-host.yml` once, without spaces: `-e gmail_app_password=...` |
@@ -123,13 +123,10 @@ Ansible out, switch the firewall off from jotaro with
 
 In the gitops repo, follow "Bootstrapping a cluster" in its README:
 1. Fetch the kubeconfig.
-2. Run `bootstrap/install` to install Argo CD.
-3. Wait for Vault to come up.
-4. Bring Vault back:
-   - **hermit's disk survived:** run `bootstrap/vault-unseal`. The data is
-     still in `/mnt/vault-data`.
-   - **new disk:** restore the newest R2 snapshot by the procedure in
-     `bootstrap/vault-restore-drill`, then unseal.
+2. Unlock Bitwarden (`export BW_SESSION="$(bw unlock --raw)"`) and run
+   `bootstrap/install`. It installs Argo CD with the SOPS age key, and Argo CD
+   brings back everything else, secrets included. Disk or no disk, nothing
+   else needs restoring.
 
 ## 7. Router (manual)
 
@@ -137,6 +134,6 @@ Home DNS uses the router's own resolver, so nothing should need changing.
 
 ## After any power cut
 
-Vault comes back sealed. Run `bootstrap/vault-unseal` from the gitops repo.
-Apps keep serving on their last secrets until then, but nothing refreshes,
-and the nightly Vault snapshot to R2 fails.
+Nothing to do: once joseph and hermit have booted, every app comes back on its
+own. (Until December 2026 Vault had to be unsealed by hand here; ADR 0004 in
+MediaSafe replaced it with SOPS.)

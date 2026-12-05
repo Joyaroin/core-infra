@@ -149,7 +149,7 @@
 
     # Debian security fixes install themselves daily. Proxmox's own packages
     # (including the kernel) are left for a deliberate `apt dist-upgrade`, and
-    # nothing reboots on its own: a reboot restarts every guest and seals Vault.
+    # nothing reboots on its own: a reboot restarts every guest.
     - name: Install unattended-upgrades
       ansible.builtin.apt:
         name: unattended-upgrades
