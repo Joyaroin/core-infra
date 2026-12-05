@@ -161,6 +161,7 @@ resource "proxmox_virtual_environment_vm" "crazy_diamond" {
 
   memory {
     dedicated = 2048
+    floating  = 2048 # the balloon device, for the guest's own memory reports; see hermit
   }
 
   disk {
