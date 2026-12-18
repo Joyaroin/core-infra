@@ -218,6 +218,10 @@
           container:
             # Job containers can't use Tailscale's DNS, so point them at forgejo directly.
             options: "--add-host=git.tailf69bc5.ts.net:100.95.34.20"
+            # The only named volumes a job may mount: resume-agent's ci.yml asks for these two (uv's and tectonic's
+            # download caches). Without the list the runner ignores them and every run starts with an empty cache.
+            # A volume is shared by every branch's runs, so a branch can write to what the others read.
+            valid_volumes: ["resume-agent-uv-cache", "resume-agent-tectonic-cache"]
             docker_host: "-"
       # The daemon reads its config only at start. Restarting it kills a running job, so apply when CI is quiet.
       notify: Restart the runner
