@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 jobs:
   ci-image:
-    uses: adham/ci/.forgejo/workflows/build-ci-image.yml@v3.0.1
+    uses: adham/ci/.forgejo/workflows/build-ci-image.yml@v3.0.3
     with:
       image: git.tailf69bc5.ts.net/adham/core-infra-ci
       registry-user: adham
@@ -88,4 +88,4 @@ jobs:
         with:
           fetch-depth: 0 # the action refuses a shallow clone
           persist-credentials: false
-      - uses: https://git.tailf69bc5.ts.net/adham/ci/actions/secret-scan@v3.0.1
+      - uses: https://git.tailf69bc5.ts.net/adham/ci/actions/secret-scan@v3.0.3
