@@ -17,9 +17,23 @@ the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 | Tailscale auth keys | Make a new one-off key each time: admin console → Settings → Keys |
 | Tailscale OAuth client (for Terraform) | Bitwarden, and `terraform/terraform.tfvars` |
 | Gmail app password (the hosts' notifications) | Bitwarden. Pass it to `proxmox-host.yml` once, without spaces: `-e gmail_app_password=...` |
+| Cloudflare API token (for Terraform) | Bitwarden (`homelab/cloudflare-token`), and `terraform/terraform.tfvars` on the Mac only. Scopes below |
+| R2 key for the `resume-agent` bucket (Litestream backups) | Made by hand, never through Terraform. Bitwarden (`homelab/r2-resume-agent`); the gitops repo's SOPS Secret uses it |
 | R2 key for the Terraform state | Bitwarden (`mediasafe/r2-terraform-state`), and `terraform/backend.credentials.hcl` |
-| crazy-diamond's own credentials: a read-only Proxmox token per host, a Tailscale OAuth client, an R2 key | Bitwarden (`homelab/crazy-diamond-*`), `terraform/deploy/terraform.tfvars` and `terraform/deploy/backend.credentials.hcl` on the Mac, and `/etc/deploy` on crazy-diamond, where `crazy-diamond.yml` copies them |
+| crazy-diamond's own credentials: a read-only Proxmox token per host, a read-only Cloudflare token (`homelab/crazy-diamond-cloudflare`, scopes below), a Tailscale OAuth client, an R2 key | Bitwarden (`homelab/crazy-diamond-*`), `terraform/deploy/terraform.tfvars` and `terraform/deploy/backend.credentials.hcl` on the Mac, and `/etc/deploy` on crazy-diamond, where `crazy-diamond.yml` copies them |
 | crazy-diamond's SSH key | `/etc/deploy` on crazy-diamond. `crazy-diamond.yml` makes it, so there's nothing to keep |
+
+**Cloudflare token scopes**, all on the account or on `mediasafe.space`. `homelab/cloudflare-token` gets Edit,
+`homelab/crazy-diamond-cloudflare` the same five with Read:
+
+- Account → Workers R2 Storage
+- Account → Cloudflare Tunnel
+- Zone → DNS
+- Zone → Zone Settings
+- Zone → Cache Rules
+
+Terraform only manages the `resume-agent` bucket so far (`terraform/cloudflare.tf`). The other scopes are for
+MediaSafe's DNS, tunnel and cache ruleset, which move here next.
 
 ## 1. Proxmox hosts (manual)
 
@@ -113,9 +127,10 @@ crazy-diamond's SSH key into the guests, lets it through joseph and jotaro
 credentials on the Mac first, in `terraform/deploy/`:
 
 - `terraform.tfvars`: a copy of `terraform/terraform.tfvars` with crazy-diamond's
-  own secrets: the two `deploy@pve!plan` tokens (step 1), and a Tailscale OAuth
+  own secrets: the two `deploy@pve!plan` tokens (step 1), a Tailscale OAuth
   client of its own (admin console → Settings → OAuth clients, Policy File and
-  DNS write scopes).
+  DNS write scopes), and a read-only Cloudflare token as `cloudflare_api_token`
+  (`homelab/crazy-diamond-cloudflare`, scopes under "Where the secrets are").
 - `backend.credentials.hcl`: an R2 API token of its own (Cloudflare → R2 →
   Manage API tokens, Object Read & Write, the `mediasafe-tfstate` bucket only).
   R2 can't narrow a token below a bucket, so it can also read the Cloudflare
@@ -155,8 +170,10 @@ A merge applies the Tailscale policy and DNS, `runner.yml` and `hermit.yml`.
 crazy-diamond can't do the rest, so the Mac does, with `scripts/deploy apply`
 (it shows the Terraform plan and asks first, then runs every playbook):
 
-- any Proxmox change: plan-guard refuses the plan, and the merge applies
-  nothing at all, Tailscale included. Merge, then run `scripts/deploy apply`.
+- any Proxmox or Cloudflare change: plan-guard refuses the plan (its tokens
+  can only read), and the merge applies nothing at all, Tailscale included.
+  Merge, then run `scripts/deploy apply`. An import that changes nothing isn't
+  a change.
 - `proxmox-host.yml` and `crazy-diamond.yml`. The merge doesn't run them; the
   weekly drift check notices if they're left unapplied.
 

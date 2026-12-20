@@ -4,3 +4,4 @@ proxmox_jotaro_api_token = "terraform@pve!provider=00000000-0000-0000-0000-00000
 gateway    = ""
 tailscale_oauth_client_id     = ""
 tailscale_oauth_client_secret = ""
+cloudflare_api_token = ""

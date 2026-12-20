@@ -9,10 +9,10 @@
 # terraform/terraform.tfvars and terraform/backend.credentials.hcl, like a manual run.
 #
 # --ci is how .forgejo/workflows/deploy.yml runs it on crazy-diamond (plan on each pull request, apply on each merge).
-# crazy-diamond has less than the Mac: a Proxmox token that can only read, and an SSH key that can only pass through
-# joseph and jotaro to the guests. So with --ci:
-#   - plan-guard refuses any plan that changes a Proxmox resource (or destroys or replaces anything), and a refused
-#     plan applies nothing at all, not even the playbooks, since they may need what Terraform would create.
+# crazy-diamond has less than the Mac: Proxmox and Cloudflare tokens that can only read, and an SSH key that can only
+# pass through joseph and jotaro to the guests. So with --ci:
+#   - plan-guard refuses any plan that changes a Proxmox or Cloudflare resource (or destroys or replaces anything),
+#     and a refused plan applies nothing at all, not even the playbooks, since they may need what Terraform would create.
 #   - only the guests' playbooks run (runner, hermit). proxmox-host.yml and crazy-diamond.yml are applied from the Mac.
 #
 # Exits 0 when everything planned or applied, 1 when something failed, plan-guard refused, or you said no.
@@ -57,7 +57,7 @@ else
   guard_ok=true
   if $ci && $tf_changes; then
     echo "== plan-guard"
-    tf show -json "$planfile" | scripts/plan-guard 'proxmox_*' || guard_ok=false
+    tf show -json "$planfile" | scripts/plan-guard 'proxmox_*' 'cloudflare_*' || guard_ok=false
   fi
 fi
 

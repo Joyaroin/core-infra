@@ -23,3 +23,9 @@ provider "tailscale" {
   oauth_client_secret = var.tailscale_oauth_client_secret
   tailnet             = "-"
 }
+
+# An API token from the Cloudflare dashboard (My Profile → API Tokens). The Mac's can edit, crazy-diamond's can only
+# read (docs/rebuild.md has the scopes), so Cloudflare changes are applied from the Mac.
+provider "cloudflare" {
+  api_token = var.cloudflare_api_token
+}
