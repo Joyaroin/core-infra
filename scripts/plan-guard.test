@@ -59,6 +59,14 @@ check "a data source read matching a protected prefix passes" 0 "" \
 check "a prefix matches the resource type, also inside a module" 1 "change module.x.proxmox_vm.a" \
   "$(plan module.x.proxmox_vm.a '["update"]')" 'proxmox_*'
 check "a prefix doesn't match the middle of a type" 0 "" "$(plan tailscale_proxmox_thing.a '["update"]')" 'proxmox_*'
+check "a create under one of two protected prefixes is refused" 1 "change cloudflare_r2_bucket.resume_agent" \
+  "$(plan cloudflare_r2_bucket.resume_agent '["create"]' tailscale_acl.policy '["update"]')" 'proxmox_*' 'cloudflare_*'
+check "an update under the other protected prefix is refused" 1 "change proxmox_backup_job.hermit_weekly" \
+  "$(plan proxmox_backup_job.hermit_weekly '["update"]')" 'proxmox_*' 'cloudflare_*'
+check "a create outside two protected prefixes passes" 0 "" \
+  "$(plan tailscale_acl.policy '["create"]' tailscale_dns_preferences.main '["update"]')" 'proxmox_*' 'cloudflare_*'
+check "an import with no change under a protected prefix passes" 0 "" \
+  "$(plan cloudflare_r2_bucket.resume_agent '["no-op"]')" 'proxmox_*' 'cloudflare_*'
 check "input that isn't a plan is refused" 2 "" 'not json'
 check "empty input is refused" 2 "" ''
 

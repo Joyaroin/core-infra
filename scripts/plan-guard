@@ -5,8 +5,9 @@
 #
 # Refused: any resource the plan destroys or replaces, and any change at all to a protected resource. An argument
 # protects one address (proxmox_virtual_environment_vm.hermit), or with a trailing * every resource whose type starts
-# with it (proxmox_* covers every Proxmox resource, in a module too). scripts/deploy --ci protects proxmox_*: its
-# Proxmox token can only read. Those plans are applied from the Mac, after reading them: scripts/deploy apply.
+# with it (proxmox_* covers every Proxmox resource, in a module too). scripts/deploy --ci protects proxmox_* and
+# cloudflare_*: its Proxmox and Cloudflare tokens can only read. Those plans are applied from the Mac, after reading
+# them: scripts/deploy apply.
 #
 # Exits 0 when the plan may be applied, 1 when it's refused (naming each resource), 2 when the input isn't a plan.
 set -uo pipefail

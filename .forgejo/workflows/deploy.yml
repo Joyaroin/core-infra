@@ -2,17 +2,18 @@
 # (ansible/playbooks/crazy-diamond.yml), which only this repo's jobs reach. Both run scripts/deploy --ci.
 #
 # Pull request: terraform plan, then the runner and hermit playbooks in --check --diff, posted as a comment. A red run
-# means a merge won't apply it: plan-guard refused the plan (any Proxmox change, a destroy or a replace), or a check
-# failed.
+# means a merge won't apply it: plan-guard refused the plan (any Proxmox or Cloudflare change, a destroy or a
+# replace), or a check failed.
 # Merge: plans again and applies that plan, then runs those playbooks. It applies what the comment showed as long as the
 # PR was up to date with main when it merged (branch protection blocks outdated PRs) and nothing changed by hand since.
 # A refused plan applies nothing at all; read it and apply it from the Mac (scripts/deploy apply).
 #
-# crazy-diamond has its own credentials, with less than the Mac's: a Proxmox token that can only read, an SSH key that
-# only passes through joseph and jotaro to hermit and echoes, its own Tailscale OAuth client and its own R2 key. So it
-# can't change the Proxmox hosts, forgejo or the backups; proxmox-host.yml, crazy-diamond.yml and every Proxmox change
-# are applied from the Mac. A pull request still runs its own branch's code here, so whoever can push a branch (you,
-# the agents and Renovate) can reach what crazy-diamond can: hermit and echoes as root, and the Tailscale policy.
+# crazy-diamond has its own credentials, with less than the Mac's: a Proxmox token that can only read, a Cloudflare
+# token that can only read, an SSH key that only passes through joseph and jotaro to hermit and echoes, its own
+# Tailscale OAuth client and its own R2 key. So it can't change the Proxmox hosts, forgejo, the backups or Cloudflare;
+# proxmox-host.yml, crazy-diamond.yml and every Proxmox and Cloudflare change are applied from the Mac. A pull request
+# still runs its own branch's code here, so whoever can push a branch (you, the agents and Renovate) can reach what
+# crazy-diamond can: hermit and echoes as root, and the Tailscale policy.
 name: deploy
 on:
   pull_request:

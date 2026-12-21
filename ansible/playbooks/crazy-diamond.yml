@@ -4,8 +4,9 @@
 #   ansible-playbook playbooks/crazy-diamond.yml -e tailscale_authkey=tskey-...
 #
 # It has its own credentials, with less than the Mac's, copied from terraform/deploy/ on this Mac (git-ignored, made by
-# hand: docs/rebuild.md): a read-only Proxmox token per host, its own Tailscale OAuth client and its own R2 key. Its SSH
-# key gets a shell on the guests it deploys (echoes, hermit), but on joseph and jotaro it can only pass through to them.
+# hand: docs/rebuild.md): a read-only Proxmox token per host, a read-only Cloudflare token, its own Tailscale OAuth
+# client and its own R2 key. Its SSH key gets a shell on the guests it deploys (echoes, hermit), but on joseph and
+# jotaro it can only pass through to them.
 # It is registered to this repo only: no other repo's jobs run here.
 - name: Deploy runner
   hosts: deployers

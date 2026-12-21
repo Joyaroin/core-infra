@@ -58,3 +58,15 @@ variable "tailscale_oauth_client_secret" {
   type      = string
   sensitive = true
 }
+
+variable "cloudflare_api_token" {
+  description = "Cloudflare API token (docs/rebuild.md lists its scopes)"
+  type        = string
+  sensitive   = true
+}
+
+variable "cloudflare_account_id" {
+  description = "The Cloudflare account, the one in versions.tf's backend endpoint. Not a secret."
+  type        = string
+  default     = "e611254754d8c1922b8ead788aab6f40"
+}

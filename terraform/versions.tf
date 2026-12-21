@@ -25,6 +25,10 @@ terraform {
   }
 
   required_providers {
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = "~> 5.26"
+    }
     # "proxmox" is the local name we'll use in this code.
     proxmox = {
       source  = "bpg/proxmox" # registry.terraform.io/bpg/proxmox
