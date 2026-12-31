@@ -93,7 +93,7 @@ resource "proxmox_virtual_environment_vm" "echoes" {
   }
 
   cpu {
-    cores = 6
+    cores = 16 # All of joseph’s hardware threads, shared with Forgejo and the host.
     type  = "host"
   }
 
