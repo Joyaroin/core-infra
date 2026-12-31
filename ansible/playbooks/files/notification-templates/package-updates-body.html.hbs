@@ -18,13 +18,13 @@
 
         <h3>What to do</h3>
         <ol>
-            <li>Update joseph. From the Mac:
-<pre>ssh root@joseph.tailf69bc5.ts.net
+            <li>Update the host that sent this email. Replace HOST with joseph or jotaro.
+<pre>ssh root@HOST.tailf69bc5.ts.net
 apt update &amp;&amp; apt dist-upgrade</pre></li>
             <li>If the list above has a <code>proxmox-kernel</code> package, reboot so the new
                 kernel is used. Every guest restarts with it:
 <pre>reboot</pre>
-                Give hermit a few minutes to come back up. Everything on the cluster
+                On jotaro, give hermit a few minutes to come back up. Everything on the cluster
                 restarts on its own; there is nothing to unseal.</li>
         </ol>
     </body>

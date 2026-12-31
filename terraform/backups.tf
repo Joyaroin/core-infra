@@ -14,6 +14,7 @@ resource "proxmox_backup_job" "forgejo_daily" {
 }
 
 resource "proxmox_backup_job" "hermit_weekly" {
+  provider       = proxmox.jotaro
   id             = "hermit-weekly"
   schedule       = "sun 04:00" # Sundays at 04:00
   storage        = "backups"   # made by ansible/playbooks/proxmox-host.yml, on a volume off the root disk
