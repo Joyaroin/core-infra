@@ -32,8 +32,8 @@
     # The guests crazy-diamond deploys, by the Proxmox host Ansible jumps through to reach them (the inventory's
     # ProxyJump). On a Proxmox host its key can open a connection to these guests' SSH and nothing else.
     jump_guests:
-      joseph: [hermit]
-      jotaro: [echoes]
+      joseph: [echoes]
+      jotaro: [hermit]
 
   tasks:
     - name: Install the guest agent and Docker

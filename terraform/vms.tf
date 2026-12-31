@@ -2,8 +2,9 @@
 # the cluster's secrets in the gitops repo (SOPS), so nothing on this disk is the only copy.
 # Rebuild: ansible/playbooks/hermit.yml, then the gitops repo's bootstrap/.
 resource "proxmox_virtual_environment_vm" "hermit" {
+  provider      = proxmox.jotaro
   name          = "hermit"
-  node_name     = var.proxmox_node
+  node_name     = "jotaro"
   vm_id         = 200
   scsi_hardware = "virtio-scsi-single"
 
@@ -20,14 +21,14 @@ resource "proxmox_virtual_environment_vm" "hermit" {
     dedicated = 9216
     # Turns the balloon device on, with its floor at the full size so Proxmox never takes memory back. The device is
     # there for its reports: the UI shows the guest's own memory use (page cache counts as used) instead of the host's
-    # view, and freed pages go back to joseph. Adding it to a running VM reboots the VM.
+    # view, and freed pages go back to jotaro. Adding it to a running VM reboots the VM.
     floating = 9216
   }
 
   disk {
     datastore_id = var.vm_datastore
     interface    = "scsi0"
-    import_from  = proxmox_download_file.ubuntu_2604.id # only used when the VM is created
+    import_from  = proxmox_download_file.ubuntu_2604_jotaro.id # only used when the VM is created
     size         = 80
     discard      = "on"
     iothread     = true
@@ -77,11 +78,9 @@ resource "proxmox_virtual_environment_vm" "hermit" {
 
 # CI runner (Forgejo Actions). Disposable: rebuilt from code, not backed up.
 # Ansible installs the runner: ansible/playbooks/runner.yml
-# It has jotaro to itself, so CI jobs don't compete with hermit on joseph.
 resource "proxmox_virtual_environment_vm" "echoes" {
-  provider      = proxmox.jotaro
   name          = "echoes"
-  node_name     = "jotaro"
+  node_name     = var.proxmox_node
   vm_id         = 205
   scsi_hardware = "virtio-scsi-single"
 
@@ -94,18 +93,18 @@ resource "proxmox_virtual_environment_vm" "echoes" {
   }
 
   cpu {
-    cores = 6 # all of jotaro's (i5-8500T, no hyper-threading)
+    cores = 6
     type  = "host"
   }
 
   memory {
-    dedicated = 9216 # leaves about 6 GB of jotaro's 15 for the host and later guests
+    dedicated = 9216
     floating  = 9216 # the balloon device, for the guest's own memory reports; see hermit
   }
 
   disk {
     datastore_id = var.vm_datastore
-    import_from  = proxmox_download_file.ubuntu_2404_jotaro.id
+    import_from  = proxmox_download_file.ubuntu_2404.id
     interface    = "scsi0"
     size         = 60
     discard      = "on"
@@ -155,7 +154,7 @@ resource "proxmox_virtual_environment_vm" "crazy_diamond" {
   }
 
   cpu {
-    cores = 2 # shared with echoes; one deploy job runs at a time
+    cores = 2 # shared with hermit; one deploy job runs at a time
     type  = "host"
   }
 

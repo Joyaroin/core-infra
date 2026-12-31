@@ -37,9 +37,9 @@ MediaSafe's DNS, tunnel and cache ruleset, which move here next.
 
 ## 1. Proxmox hosts (manual)
 
-joseph runs everything except the runners; jotaro runs echoes (CI) and
-crazy-diamond (deploys). They are
-separate hosts, not a Proxmox cluster. Do these steps on each one.
+joseph runs Forgejo (203) and echoes (205, CI). jotaro runs hermit (200, k3s)
+and crazy-diamond (206, deploys). Each host has its own Proxmox API and a
+local `backups` volume. Do these steps on each one.
 
 1. Install Proxmox VE. Keep the default disk layout: `local` and `local-lvm`.
 2. Install Tailscale and run `tailscale up` (no extra flags).
@@ -83,7 +83,7 @@ pct restore 203 /mnt/backups/dump/vzdump-lxc-203-<newest>.tar.zst --storage loca
 pct start 203
 ```
 
-Backups are on joseph's backup volume (`/mnt/backups`), which step 1's
+Forgejo backups are on joseph's backup volume (`/mnt/backups`), which step 1's
 `proxmox-host.yml` sets up: a thin volume in `local-lvm`, off the 48G root
 disk. That's still joseph's only drive, so this only works if the drive
 survived. Until there's a NAS, losing the drive means losing Forgejo.
@@ -107,9 +107,19 @@ terraform apply
 R2 keeps no old versions of the state. After an apply that matters, keep a
 copy: `terraform state pull > ~/core-infra-tfstate-$(date +%F).json`.
 
-This downloads the Ubuntu images and creates hermit on joseph, and echoes
-and crazy-diamond on jotaro. It also sets up the backup jobs, which write to the `backups`
-storage that `proxmox-host.yml` made.
+This downloads the Ubuntu images and creates echoes on joseph and hermit
+and crazy-diamond on jotaro. Forgejo backs up daily on joseph. Hermit backs
+up weekly on jotaro. Each job writes to its own host's `backups` storage.
+
+When moving a guest between these hosts, save the state first. Allow SSH
+from the new jump host before removing the old firewall rule. Stop the VM,
+disable autostart and restore its backup on the destination with the same
+VM ID and MAC. Only start one copy. Enable autostart on the new copy.
+Update the provider, node, image and backup job, plus the inventory and
+crazy-diamond's SSH destinations. Review a Terraform refresh-only plan to
+confirm the new node before saving the refreshed state. Check the full
+plan for replacements. Verify any changed SSH host key through the Proxmox
+guest agent and rerun `crazy-diamond.yml` to refresh deploy access.
 
 ## 4. Inside the guests
 
@@ -142,7 +152,7 @@ host key changes) or a file in `terraform/deploy/` changes.
 The first run on a new host stops at SSH host key verification. Accept the
 key once:
 `ssh -o StrictHostKeyChecking=accept-new -J root@<host>.tailf69bc5.ts.net <user>@<ip>`,
-where `<host>` is the guest's Proxmox host (jotaro for echoes, joseph for the rest).
+where `<host>` is the guest's Proxmox host (joseph for echoes, jotaro for hermit and crazy-diamond).
 
 After the first run, the extra `-e` values aren't needed. Re-running any
 playbook should report `changed=0`.
@@ -150,9 +160,9 @@ playbook should report `changed=0`.
 `runner.yml` also firewalls echoes off from the home network, in both
 directions, for the VM and for the job containers Docker runs on it. It can
 still reach the internet, DNS on the router, and the tailnet. Two exceptions
-on the home network: SSH in from jotaro (how Ansible gets there), and one UDP
+on the home network: SSH in from joseph (how Ansible gets there), and one UDP
 port out to forgejo, which is Tailscale's direct path to git. If a rule locks
-Ansible out, switch the firewall off from jotaro with
+Ansible out, switch the firewall off from joseph with
 `qm guest exec 205 -- ufw disable`.
 
 ### Deploys
@@ -201,6 +211,6 @@ Home DNS uses the router's own resolver, so nothing should need changing.
 
 ## After any power cut
 
-Nothing to do: once joseph and hermit have booted, every app comes back on its
+Nothing to do: once both hosts and hermit have booted, every app comes back on its
 own. (Until December 2026 Vault had to be unsealed by hand here; ADR 0004 in
 MediaSafe replaced it with SOPS.)

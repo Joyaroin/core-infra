@@ -17,7 +17,7 @@
     # The firewall: the home network, and the few things on it the runner still needs.
     home_lan: 192.168.2.0/24
     home_router: 192.168.2.1   # also the runner's DNS server: cloud-init took it from the gateway
-    proxmox_host: 192.168.2.10 # jotaro. Ansible reaches echoes by jumping through it.
+    proxmox_host: 192.168.2.11 # joseph. Ansible reaches echoes by jumping through it.
     forgejo_lan: 192.168.2.14  # Tailscale's direct path to git runs over the LAN
     tailscale_port: "41641"
     docker_nets: 172.16.0.0/12 # Docker's own networks, where the job containers live
@@ -285,7 +285,7 @@
     # The runner runs whatever a CI job says, so it is cut off from the home
     # network in both directions. It keeps the internet, DNS on the router, and
     # the tailnet, where the access rules let it reach only git on 443.
-    # If a rule ever locks Ansible out, switch the firewall off from jotaro:
+    # If a rule ever locks Ansible out, switch the firewall off from joseph:
     #   qm guest exec 205 -- ufw disable
     - name: Firewall defaults
       community.general.ufw:
@@ -303,7 +303,7 @@
         proto: "{{ item.proto | default('any') }}"
         comment: "{{ item.comment }}"
       loop:
-        - { from: "{{ proxmox_host }}", port: "22", proto: tcp, comment: SSH from jotaro (Ansible) }
+        - { from: "{{ proxmox_host }}", port: "22", proto: tcp, comment: SSH from joseph (Ansible) }
         # The runner's cache server listens on a new port at each start.
         - { from: "{{ docker_nets }}", comment: Job containers to the cache server }
 

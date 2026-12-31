@@ -8,7 +8,7 @@ provider "proxmox" {
   insecure = true
 }
 
-# jotaro: runs the CI runner (echoes). Resources here say provider = proxmox.jotaro.
+# jotaro: runs hermit and crazy-diamond. Resources here say provider = proxmox.jotaro.
 provider "proxmox" {
   alias     = "jotaro"
   endpoint  = var.proxmox_jotaro_endpoint
