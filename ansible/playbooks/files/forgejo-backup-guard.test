@@ -16,15 +16,15 @@ pvesm() {
   touch "$trace"
 }
 export -f mountpoint df pvesm
-export BEFORE=2 AFTER=40
+export BEFORE=2 AFTER=70
 bash "$1" backup-start
 DUMPDIR=/var/lib/vz/dump bash "$1" job-start
-BEFORE=34 bash "$1" job-start
+BEFORE=66 bash "$1" job-start
 if MOUNTED=0 bash "$1" job-start; then exit 1; fi
 [[ ! -e $trace ]]
 bash "$1" job-start
 [[ -e $trace ]]
 rm "$trace"
-if AFTER=33 bash "$1" job-start; then exit 1; fi
+if AFTER=65 bash "$1" job-start; then exit 1; fi
 [[ -e $trace ]]
 echo "Forgejo backup guard tests passed"

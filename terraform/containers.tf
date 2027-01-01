@@ -21,7 +21,7 @@ resource "proxmox_virtual_environment_container" "forgejo" {
 
   disk {
     datastore_id = var.vm_datastore
-    size         = 32
+    size         = 64
   }
 
   features {

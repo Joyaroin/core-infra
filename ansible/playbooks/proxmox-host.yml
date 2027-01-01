@@ -120,7 +120,7 @@
 
     # Backups go to a thin volume in local-lvm, not the 48G root disk, which
     # filled up with them in November 2026. It's still the same physical disk:
-    # this saves the root disk, it doesn't protect against losing the drive.
+    # peer-storage.yml also keeps verified copies on the other host.
     # Terraform's backup jobs (terraform/backups.tf) write to the `backups`
     # storage made here.
     - name: Set up the backup volume
@@ -139,6 +139,7 @@
             dev: /dev/pve/backups
             fstype: ext4
             opts: -L pve-backups
+            resizefs: true
 
         # nofail: if the volume is missing, the host still boots, and the
         # storage below refuses backups instead of writing to the root disk.
@@ -171,6 +172,13 @@
             path: /etc/vzdump.conf
             regexp: "^#?script:"
             line: "script: /usr/local/sbin/vzdump-space-guard"
+
+    - name: Set up storage for verified copies from the other node
+      ansible.builtin.import_tasks: tasks/peer-storage.yml
+      vars:
+        peer_ip: "{{ hostvars[backup_peer].backup_lan }}"
+        peer_guest: "{{ hostvars[backup_peer].backup_guest }}"
+      tags: [peer_storage]
 
     # Debian security fixes install themselves daily. Proxmox's own packages
     # (including the kernel) are left for a deliberate `apt dist-upgrade`, and
