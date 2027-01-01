@@ -54,6 +54,9 @@ jobs:
       - name: Syntax check every playbook
         working-directory: ansible
         run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
+      - name: Test registry retention
+        working-directory: ansible/playbooks/files
+        run: python3 -B -m unittest test_registry_retention.py
       - name: ansible-lint
         run: ansible-lint
 
