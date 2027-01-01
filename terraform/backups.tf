@@ -9,7 +9,7 @@ resource "proxmox_backup_job" "forgejo_daily" {
   enabled        = true
   notes_template = "{{guestname}}" # label each backup with the guest's name
   prune_backups = {
-    "keep-last" = "7" # keep the newest 7 backups and delete older ones
+    "keep-last" = "4" # also used by forgejo-backup-guard before the job
   }
 }
 

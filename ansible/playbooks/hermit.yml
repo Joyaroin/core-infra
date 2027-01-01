@@ -164,3 +164,53 @@
         path: /home/adham/.bashrc
         regexp: "^export KUBECONFIG="
         line: "export KUBECONFIG=$HOME/.kube/config"
+
+    # Run beside k3s so a registry job never needs a copy of the kubeconfig.
+    # The dedicated write:package token is provisioned separately (docs/rebuild.md).
+    - name: Install Forgejo registry retention
+      ansible.builtin.copy:
+        src: registry_retention.py
+        dest: /usr/local/sbin/registry_retention.py
+        mode: "0644"
+
+    - name: Install the registry retention service and timer
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        content: "{{ item.body }}"
+        mode: "0644"
+      loop:
+        - name: forgejo-retention.service
+          body: |
+            [Unit]
+            Description=Prune old project images after checking live deployments
+            After=k3s.service network-online.target
+
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/bin/python3 /usr/local/sbin/registry_retention.py --apply
+            TimeoutStartSec=15min
+            NoNewPrivileges=yes
+            PrivateTmp=yes
+            ProtectSystem=strict
+            ProtectHome=yes
+            Environment=HOME=/tmp
+        - name: forgejo-retention.timer
+          body: |
+            [Unit]
+            Description=Daily Forgejo project image cleanup
+
+            [Timer]
+            OnCalendar=*-*-* 06:00:00 UTC
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Enable daily registry retention
+      ansible.builtin.systemd_service:
+        name: forgejo-retention.timer
+        enabled: true
+        state: started
+        daemon_reload: true

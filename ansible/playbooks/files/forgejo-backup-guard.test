@@ -1,0 +1,30 @@
+#!/bin/bash
+# Run the real hook with fake storage commands. Never prune actual archives.
+set -eu
+testdir=$(mktemp -d)
+trap 'rm -rf "$testdir"' EXIT
+export DUMPDIR=/mnt/backups/dump
+export trace="$testdir/pruned"
+mountpoint() { [[ $2 == /mnt/backups && ${MOUNTED:-1} == 1 ]]; }
+df() {
+  echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+  if [[ -f $trace ]]; then free=$AFTER; else free=$BEFORE; fi
+  echo "backups 0 0 $((free * 1024 * 1024)) 0% /mnt/backups"
+}
+pvesm() {
+  [[ "$*" == 'prune-backups backups --type lxc --vmid 203 --keep-last 4' ]] || exit 2
+  touch "$trace"
+}
+export -f mountpoint df pvesm
+export BEFORE=2 AFTER=40
+bash "$1" backup-start
+DUMPDIR=/var/lib/vz/dump bash "$1" job-start
+BEFORE=34 bash "$1" job-start
+if MOUNTED=0 bash "$1" job-start; then exit 1; fi
+[[ ! -e $trace ]]
+bash "$1" job-start
+[[ -e $trace ]]
+rm "$trace"
+if AFTER=33 bash "$1" job-start; then exit 1; fi
+[[ -e $trace ]]
+echo "Forgejo backup guard tests passed"

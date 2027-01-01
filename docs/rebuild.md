@@ -14,6 +14,7 @@ the gitops repo, `Joyaroin/morioh-cho-gitops` on GitHub.
 | Proxmox API tokens (one per host) | `terraform/terraform.tfvars`, on the Mac only |
 | SOPS age key (decrypts every cluster secret in the gitops repo) | Bitwarden (`homelab/sops-age-key`); the gitops repo's `bootstrap/install` reads it |
 | Forgejo registry token (for hermit) | Bitwarden. k3s needs it to pull lab images, so Ansible sets it on the node rather than the cluster |
+| Forgejo cleanup token | On hermit in `/etc/forgejo-retention.token` (root, 0600). Reissue a separate `write:package` token on rebuild. |
 | Tailscale auth keys | Make a new one-off key each time: admin console → Settings → Keys |
 | Tailscale OAuth client (for Terraform) | Bitwarden, and `terraform/terraform.tfvars` |
 | Gmail app password (the hosts' notifications) | Bitwarden. Pass it to `proxmox-host.yml` once, without spaces: `-e gmail_app_password=...` |
@@ -87,6 +88,13 @@ Forgejo backups are on joseph's backup volume (`/mnt/backups`), which step 1's
 `proxmox-host.yml` sets up: a thin volume in `local-lvm`, off the 48G root
 disk. That's still joseph's only drive, so this only works if the drive
 survived. Until there's a NAS, losing the drive means losing Forgejo.
+
+Joseph keeps four Forgejo archives. Before each backup, the hook checks for
+34 GiB free (the 32 GiB rootfs plus overhead). If space is tight it asks
+Proxmox to prune only CT 203, retaining four and respecting protection.
+If the remaining space is insufficient the job fails before writing.
+Review the guard threshold when growing the container. Preview on joseph
+with `pvesm prune-backups backups --type lxc --vmid 203 --keep-last 4 --dry-run 1`.
 
 ## 3. Terraform
 
@@ -164,6 +172,28 @@ on the home network: SSH in from joseph (how Ansible gets there), and one UDP
 port out to forgejo, which is Tailscale's direct path to git. If a rule locks
 Ansible out, switch the firewall off from joseph with
 `qm guest exec 205 -- ufw disable`.
+
+### Registry cleanup
+
+On a fresh hermit, create a dedicated Forgejo access token for adham with
+only `write:package`. Store it as one line in `/etc/forgejo-retention.token`,
+owned by root with mode 0600. Revoke the old token after a rebuild.
+The token can modify packages this account can access. The script limits
+deletions to commit tags on projects/lab, projects/heaven-door and
+projects/resume-agent. Keep the allowlist in sync with new deployments.
+
+At 06:00 UTC each day, hermit's `forgejo-retention.timer` keeps the five
+newest builds per app, every build from the last seven days and current
+workload tags and digests. It checks Argo CD and Kubernetes before deleting
+and stops if the deployment information is missing, unhealthy or stale.
+Older rollbacks may require rebuilding the commit. Forgejo's separate
+[package cleanup job](https://forgejo.org/docs/latest/admin/config-cheat-sheet/#cron---cleanup-expired-packages-croncleanup_packages)
+reclaims unreferenced data later. To preview and inspect the last run on hermit, run
+
+```sh
+sudo python3 /usr/local/sbin/registry_retention.py
+sudo journalctl -u forgejo-retention.service -n 50
+```
 
 ### Deploys
 

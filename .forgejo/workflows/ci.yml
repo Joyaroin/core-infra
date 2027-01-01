@@ -1,7 +1,7 @@
 # Static checks only. echoes, the runner, is firewalled off the home network, so nothing here plans or applies:
 # deploy.yml does, on crazy-diamond. What CI does catch: Terraform that won't format, init or validate
 # (a provider bump whose lock file doesn't match fails here), playbooks that won't parse, new ansible-lint findings
-# (.ansible-lint-ignore holds the old ones), ShellCheck findings in scripts/, a failing test of joseph's backup free-space check
+# (.ansible-lint-ignore holds the old ones), ShellCheck findings in scripts/, a failing test of the backup free-space checks
 # or of the deploy's plan-guard, and secrets anywhere in the git history.
 # Runs on every push to every branch, so Renovate's branches get a status. Its weekly PR doesn't merge itself here
 # (renovate.json): a merge applies it, so a person reads the plan first.
@@ -54,6 +54,9 @@ jobs:
       - name: Syntax check every playbook
         working-directory: ansible
         run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
+      - name: Test registry retention
+        working-directory: ansible/playbooks/files
+        run: python3 -B -m unittest test_registry_retention.py
       - name: ansible-lint
         run: ansible-lint
 
@@ -74,11 +77,12 @@ jobs:
         run: grep -lE '^#!.*\b(ba|da)?sh\b' -r scripts | xargs --no-run-if-empty shellcheck
       - name: Test plan-guard
         run: scripts/plan-guard.test scripts/plan-guard
-      # joseph's backup free-space check, installed by proxmox-host.yml.
+      # the backup free-space checks, installed by proxmox-host.yml.
       - name: ShellCheck and test vzdump-space-guard
         working-directory: ansible/playbooks/files
         run: |
-          shellcheck vzdump-space-guard vzdump-space-guard.test
+          shellcheck vzdump-space-guard* forgejo-backup-guard*
+          bash forgejo-backup-guard.test ./forgejo-backup-guard
           ./vzdump-space-guard.test ./vzdump-space-guard
 
   secret-scan:
