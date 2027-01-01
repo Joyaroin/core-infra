@@ -158,14 +158,11 @@
           ansible.builtin.command: pvesm add dir backups --path {{ backup_mount }} --content backup --is_mountpoint yes
           when: not backups_storage_exists
 
-        # Runs before every backup job (vzdump calls it with the phase):
-        # deletes the oldest backups if less than 10 GiB is free, never a
-        # guest's newest. Each job's prune-backups setting is the normal
-        # retention; this only catches a backup that outgrew it. Its tests:
-        # files/vzdump-space-guard.test, run in CI.
+        # Joseph reserves space for the full Forgejo disk. Jotaro keeps
+        # the existing low-space check for Hermit's weekly backup.
         - name: Install the backup free-space check
           ansible.builtin.copy:
-            src: vzdump-space-guard
+            src: "{{ 'forgejo-backup-guard' if inventory_hostname == 'joseph' else 'vzdump-space-guard' }}"
             dest: /usr/local/sbin/vzdump-space-guard
             mode: "0755"
 

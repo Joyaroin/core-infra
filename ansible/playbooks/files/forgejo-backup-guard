@@ -1,0 +1,20 @@
+#!/bin/bash
+# Joseph's only scheduled backup is CT 203. Ignore exports to other directories.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[[ ${1:-} == job-start && ${DUMPDIR:-} == /mnt/backups/dump ]] || exit 0
+mountpoint -q /mnt/backups || { echo "Backup volume missing" >&2; exit 1; }
+
+# Budget the full 32 GiB rootfs plus overhead, even for incompressible data.
+enough_space() {
+  local free
+  free=$(df -Pk "$DUMPDIR" | awk 'NR == 2 { print $4 }')
+  [[ $free =~ ^[0-9]+$ ]] || { echo "Cannot measure backup space" >&2; exit 1; }
+  (( free >= 34 * 1024 * 1024 ))
+}
+
+if ! enough_space; then
+  # Proxmox skips protected archives. Match forgejo_daily in terraform/backups.tf.
+  pvesm prune-backups backups --type lxc --vmid 203 --keep-last 4
+  enough_space || { echo "Under 34 GiB free after pruning. Keeping the remaining backups." >&2; exit 1; }
+fi
