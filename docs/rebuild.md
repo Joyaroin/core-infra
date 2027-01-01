@@ -40,7 +40,8 @@ MediaSafe's DNS, tunnel and cache ruleset, which move here next.
 
 joseph runs Forgejo (203) and echoes (205, CI). jotaro runs hermit (200, k3s)
 and crazy-diamond (206, deploys). Each host has its own Proxmox API and a
-local `backups` volume. Do these steps on each one.
+local `backups` volume. Each also has an `incoming` volume for copies from
+the other host. Do these steps on each one.
 
 1. Install Proxmox VE. Keep the default disk layout: `local` and `local-lvm`.
 2. Install Tailscale and run `tailscale up` (no extra flags).
@@ -84,17 +85,59 @@ pct restore 203 /mnt/backups/dump/vzdump-lxc-203-<newest>.tar.zst --storage loca
 pct start 203
 ```
 
-Forgejo backups are on joseph's backup volume (`/mnt/backups`), which step 1's
-`proxmox-host.yml` sets up: a thin volume in `local-lvm`, off the 48G root
-disk. That's still joseph's only drive, so this only works if the drive
-survived. Until there's a NAS, losing the drive means losing Forgejo.
+If joseph's disk is lost, use jotaro's **incoming → Backups**. On jotaro,
+run the following with the chosen archive name. Check the hash again after
+copying the archive and its receipt to the rebuilt joseph's mounted
+`/mnt/backups/dump` before running the restore above.
+
+```sh
+pvesm list incoming
+cd /mnt/peer-backups/dump
+sha256sum -c vzdump-lxc-203-<newest>.tar.zst.sha256
+```
+
+Use the same procedure in reverse for hermit's `.vma.zst` archive. Restore to
+the rebuilt jotaro with `qmrestore`. Check IDs first. Joseph may still have
+a stopped rollback VM at 200. Never overwrite it or boot a duplicate guest.
 
 Joseph keeps four Forgejo archives. Before each backup, the hook checks for
-34 GiB free (the 32 GiB rootfs plus overhead). If space is tight it asks
+66 GiB free (the 64 GiB rootfs plus overhead). If space is tight it asks
 Proxmox to prune only CT 203, retaining four and respecting protection.
 If the remaining space is insufficient the job fails before writing.
 Review the guard threshold when growing the container. Preview on joseph
 with `pvesm prune-backups backups --type lxc --vmid 203 --keep-last 4 --dry-run 1`.
+
+### Copies between the hosts
+
+| Host | Local backups on 200 GiB | Incoming copies | Incoming volume |
+| --- | --- | --- | --- |
+| joseph | Four daily Forgejo archives | One Hermit archive | 80 GiB |
+| jotaro | One weekly Hermit archive | Two Forgejo archives | 200 GiB |
+
+These are thin volumes on each machine's SSD. The limits can exceed the
+physical space left. Both the previous and new archives must fit during
+rotation. If the files grow too large, the copy stops and keeps the previous
+one. Both hosts are in the same home, so an off-site copy is still useful.
+
+After rebuilding a host, remove its obsolete backup reader key from the
+surviving host's root authorized keys. Confirm both hosts' SSH fingerprints
+and run `ansible-playbook playbooks/proxmox-host.yml` from `ansible/` with
+both hosts reachable. Ansible exchanges public keys and pins host keys.
+Private keys stay on the machines. Each key can only list, hash and read
+the designated guest's completed archives from the other host's LAN IP.
+
+Every 15 minutes `peer-backup.timer` checks for new archives. The service
+compares the source and destination SHA-256 digests before publishing a file
+in `/mnt/peer-backups/dump`. Only then can it expire older copies with receipts.
+Protected copies stay. An interrupted transfer can resume from `.partial`.
+
+Check `journalctl -u peer-backup.service` on the receiving host after an
+alert. The timer retries automatically. Failures email the Proxmox admin
+at most once a day during a continuous incident. These include archives
+over 36 hours old for Forgejo or 8 days for Hermit, and thin pool data or
+metadata at 80% or higher. Copies must leave at least 10% of the pool free.
+Inspect `lvs pve/data`, `df -h /mnt/backups /mnt/peer-backups` and
+`pvesm list incoming`. After a fix, run `systemctl start peer-backup.service`.
 
 ## 3. Terraform
 

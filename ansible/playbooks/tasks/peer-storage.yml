@@ -1,0 +1,153 @@
+- name: Allocate the incoming volume in the thin pool
+  community.general.lvol:
+    vg: pve
+    thinpool: data
+    lv: incoming
+    size: "{{ incoming_size }}"
+    shrink: false
+
+- name: Format the incoming volume
+  community.general.filesystem:
+    dev: /dev/pve/incoming
+    fstype: ext4
+    opts: -L incoming -m 1
+    resizefs: true
+
+- name: Mount incoming backups and return pruned blocks to the pool
+  ansible.posix.mount:
+    path: /mnt/peer-backups
+    src: /dev/pve/incoming
+    fstype: ext4
+    opts: defaults,nofail,nodev,nosuid,noexec,discard
+    passno: "2"
+    state: mounted
+  notify: Reload systemd
+
+- name: Read the Proxmox storage list
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: peer_storage
+  changed_when: false
+  check_mode: false
+
+- name: Flag incorrect backup storage before writing to it
+  ansible.builtin.assert:
+    that:
+      - item.type == 'dir'
+      - item.path == ('/mnt/peer-backups' if item.storage == 'incoming' else backup_mount)
+      - item.content == 'backup'
+      - item.is_mountpoint | default(false) | bool
+      - not (item.disable | default(false) | bool)
+    fail_msg: "Review {{ item.storage }} in Proxmox before repointing any archive directory."
+  loop: "{{ peer_storage.stdout | from_json | selectattr('storage', 'in', ['backups', 'incoming']) }}"
+  loop_control:
+    label: "{{ item.storage }}"
+
+- name: Expose verified archives in the Proxmox restore UI
+  ansible.builtin.command: pvesm add dir incoming --path /mnt/peer-backups --content backup --is_mountpoint yes
+  when: "'incoming' not in (peer_storage.stdout | from_json | map(attribute='storage') | list)"
+  changed_when: true
+
+- name: Restrict incoming storage to root
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - /mnt/peer-backups
+    - /mnt/peer-backups/dump
+    - /etc/peer-backup
+
+- name: Create the node's private pull key
+  community.crypto.openssh_keypair:
+    path: /etc/peer-backup/id_ed25519
+    type: ed25519
+    mode: "0600"
+    comment: "{{ inventory_hostname }} backup reader"
+    regenerate: never
+  register: pull_key
+
+- name: Read the SSH host key through the Mac's trusted connection
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: peer_host_key
+
+- name: Install the restricted exporter and pull command
+  ansible.builtin.copy:
+    src: peer_backup.py
+    dest: /usr/local/sbin/peer-backup
+    mode: "0755"
+
+- name: Pair the nodes using keys read through the Mac
+  when: backup_peer in ansible_play_hosts
+  block:
+    - name: Pin the other node's SSH host key
+      ansible.builtin.copy:
+        dest: /etc/peer-backup/known_hosts
+        mode: "0600"
+        content: |
+          {{ peer_ip }} {{ (hostvars[backup_peer].peer_host_key.content | b64decode).split()[:2] | join(' ') }}
+
+    - name: Allow read-only pulls of this node's guest from the other node
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ hostvars[backup_peer].pull_key.public_key }}"
+        key_options: >-
+          restrict,from="{{ peer_ip }}",command="/usr/local/sbin/peer-backup export {{ backup_guest }}"
+      when: hostvars[backup_peer].pull_key.public_key is defined
+
+- name: Install the pull service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/peer-backup.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Verify and retain backups from {{ backup_peer }}
+      OnFailure=peer-backup-alert.service
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/peer-backup pull {{ peer_guest }} {{ peer_ip }}
+      TimeoutStartSec=3h
+      Nice=10
+      IOSchedulingClass=best-effort
+      IOSchedulingPriority=7
+      UMask=0077
+  notify: Reload systemd
+
+- name: Install the peer backup failure notification
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/peer-backup-alert.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Notify the Proxmox administrator about a failed peer backup
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/peer-backup notify
+  notify: Reload systemd
+
+- name: Check for completed local archives on the other node every 15 minutes
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/peer-backup.timer
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Pull and verify peer backups, retrying after outages
+
+      [Timer]
+      OnCalendar=*:0/15
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+- name: Enable peer pulls after both keys have been exchanged
+  ansible.builtin.systemd_service:
+    name: peer-backup.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: backup_peer in ansible_play_hosts
